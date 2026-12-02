@@ -4,6 +4,8 @@ node_modules/
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm
+*.sqlite-journal
+*.photoslibrary/
 .DS_Store
 _bursthunter_review/
 public/build/

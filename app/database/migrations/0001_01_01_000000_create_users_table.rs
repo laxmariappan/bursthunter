@@ -1,18 +1,7 @@
 use laravel::db::AnyTransaction;
 
+// BurstHunter has no accounts. The file keeps its name because databases already record it.
 pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
-    tx.schema()
-        .create("users", |table| {
-            table.id();
-            table.string("name");
-            table.string("email").unique();
-            table.timestamp("email_verified_at").nullable();
-            table.string("password");
-            table.remember_token();
-            table.timestamps();
-        })
-        .await?;
-
     tx.schema()
         .create("sessions", |table| {
             table.string("id").primary();

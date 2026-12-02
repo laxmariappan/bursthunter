@@ -1,3 +1,5 @@
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+
 // Linked ahead of its first caller, so Cargo does not report the dependency as unused.
 use bursthunter_engine as _;
 
@@ -7,10 +9,7 @@ mod console;
 pub mod events;
 pub mod http;
 pub mod listeners;
-pub mod models;
 pub mod routes;
-#[path = "../database/seeders/mod.rs"]
-pub mod seeders;
 pub mod testing;
 
 pub use app::{configure, create};

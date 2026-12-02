@@ -36,7 +36,7 @@ Created with `~/.laravel/bin/laravel new app --rust` (stdin closed). The CLI lis
 | laravel-rust | 0.1.4 (axum 0.8.9, sqlx 0.9.1, tokio 1.54.1); edition 2024, `rust-version = 1.99` |
 | Cargo features | as created: `database-postgres`, `redis`, `sqs` (changed in T0.4, see Database) |
 | Frontend | Inertia 3.8.0, React 19.3.0, TypeScript 5.9.3, Tailwind 4.3.3, Vite Plus 1.8.0 |
-| Shipped extras | session auth guard, `User` model, users/sessions, cache and jobs migrations. PRD has no login: add no auth routes |
+| Shipped extras | auth, `User`, demo API and channel removed after M0 QA (see Skeleton cleanup). PRD has no login: add no auth routes |
 
 - `package.json` asks for Node `^22.18.0 || ^24.11.0 || >=26.0.0`; this machine's default is v20.20.0. `npm run types:check` and `npm run build` pass on it anyway. `vp dev` and `vp check` are untested on 20.
 - The skeleton's shared Cargo `build-dir` (`~/.cargo/build/laravel-rust`) is removed from `app/.cargo/config.toml`, as `development.md` allows. With it, two checkouts of this app shared artifacts: after a temporary copy was deleted, this repo reused its test binary, which still pointed at the copy (`unable to open database file`). Builds now stay in `app/target/`.
@@ -63,6 +63,26 @@ Set up in T0.4, following the bundled `database.md`:
 
 ## Engine crate (T0.6)
 `engine/` (`bursthunter-engine`) is a standalone, framework-free library; the app is not a workspace, so it is a path dependency (`../engine`) with its own `Cargo.lock` and `target/`. Non-test builds deny `clippy::unwrap_used` and `clippy::expect_used` (attribute in `lib.rs`).
+
+## Host header allowlist (M0 QA)
+- `ensure_loopback_host` (`app/src/http/middleware/loopback_host.rs`) is prepended to the global middleware: any `Host` other than `127.0.0.1`, `localhost` or `[::1]`, with an optional port, or a missing one, gets `400`. It guards against DNS rebinding.
+- The framework's `TrustHosts` is removed: it checks nothing in `local`/`testing`, and in production would refuse `localhost`.
+- No `.health("/up")`: the framework answers health checks before any middleware. Do not add it back. Smoke tests should poll `/`.
+- Only framework path outside the check: `/_laravel/reload` (debug mode only), an event stream that sends a random boot ID, no app data.
+- Checked live with `laravel dev`: good hosts 200; foreign and missing hosts 400; Vite assets 200 on `127.0.0.1:5173`, and Vite itself answers a foreign host with 403.
+
+## Skeleton cleanup (M0 QA)
+- Removed: `/api/version` with `routes/api.rs` and its test; `/broadcasting/auth` with `routes/channels.rs`; the auth guard, `User` model and seeders; `example_middleware`; the Sentry section (`config/services.rs`).
+- `config/cors.rs` stays and allows nothing: the framework's default opens `api/*` to any origin.
+- The first migration keeps its `create_users_table` name (existing databases record it) but now creates only `sessions`. A database made earlier keeps an unused `users` table.
+- CSRF protection is the `web` group default, tested in `app/tests/security.rs`.
+- Left in place: the example event/listener, the `inspire` command, and the framework's own signed `/_workflow/resume` route.
+- The app crate denies `clippy::unwrap_used` / `expect_used` outside tests (`lib.rs`, `main.rs`). No `allow` was needed.
+
+## Deferred from M0 QA
+- `APP_DEBUG=true` in `app/.env.example`: the release path must use `false` (T6.2).
+- Skeleton `Welcome.tsx` and its assets: replace in T5.1.
+- Skeleton `app/README.md` and the root `README.md` quick start: T6.3.
 
 ## Local only (PRD principle 2)
 - Removed the fonts.bunny.net stylesheet from `resources/views/app.html`; the CSS falls back to system fonts.

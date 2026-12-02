@@ -17,10 +17,13 @@ OS="$(uname -s)"; ok "OS: $OS $(uname -m)"
 if command -v git >/dev/null; then ok "git $(git --version | awk '{print $3}')"; else fail "git missing. Install Xcode CLT: xcode-select --install"; fi
 
 # --- Node
+# Puts an installed Node that satisfies app/package.json "engines" on PATH, if there is one.
+# shellcheck disable=SC1091
+. "$(dirname "$0")/node-env.sh"
+NODE_ENGINES="^22.18.0 || ^24.11.0 || >=26.0.0"
 if command -v node >/dev/null; then
-  NODE_MAJOR="$(node -p 'process.versions.node.split(".")[0]')"
-  if [ "$NODE_MAJOR" -ge 20 ]; then ok "node $(node -v)"; else fail "node $(node -v) is old. Install Node LTS (e.g. brew install node)"; fi
-else fail "node missing. Install Node LTS (e.g. brew install node)"; fi
+  if bursthunter_node_ok "$(node -v)"; then ok "node $(node -v)"; else fail "node $(node -v) does not satisfy $NODE_ENGINES. Install Node 22 or 24 LTS"; fi
+else fail "node missing. Install Node 22 or 24 LTS ($NODE_ENGINES)"; fi
 
 # --- Rust (>= 1.99 per Laravel Rust docs)
 if ! command -v rustup >/dev/null && [ "$AUTO_INSTALL" = "1" ]; then
