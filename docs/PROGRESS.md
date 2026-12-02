@@ -3,3 +3,4 @@
 Append-only. Format: `YYYY-MM-DD HH:MM T#.# done|failed|blocked: one line`
 
 2026-12-02 14:59 T0.1 done: preflight exits 0; rustc 1.100.1, Laravel CLI 0.3.0 at ~/.laravel/bin (shell profiles untouched)
+2026-12-02 14:59 T0.2 done: repo and .gitignore already present from kit clone; git log verified
