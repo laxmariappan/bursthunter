@@ -25,3 +25,4 @@ Append-only. Format: `YYYY-MM-DD HH:MM T#.# done|failed|blocked: one line`
 2026-12-02 16:33 T2.4 done: Source abstraction: folder and fake-Photos fixtures give the expected grouping
 2026-12-02 16:34 T2.5 done: MANUAL_TESTS.md: 25-step checklist for the real Mac
 2026-12-02 16:37 M2 done: QA PASS, no must-fix; follow-ups recorded in DECISIONS "Deferred from M2 QA"
+2026-12-02 17:45 checkpoint: battery about empty. Tree clean through M2 QA. Next T3.1. Uncommitted changes after a shutdown are a partial T3.1: review before committing.
