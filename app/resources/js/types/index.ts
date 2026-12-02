@@ -12,7 +12,8 @@
 // Each POST and PATCH redirects back: pass `preserveScroll` on the review page.
 //   DELETE /batches/{id}              forget a batch that cannot be undone (`Library.can_forget_batch`)
 //   GET   /photos/{id}/thumb, /full  images (`ReviewPhoto.thumb_url`, `full_url`); 404 if there is nothing to show
-// Not there yet: apply, undo (T4.4).
+//   POST  /libraries/{id}/apply       move rejects, or add them to Photos albums (queued)
+//   POST  /batches/{id}/undo          take back `Library.undo_batch` (queued)
 
 export type LibraryKind = 'folder' | 'apple_photos';
 

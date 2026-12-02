@@ -38,3 +38,4 @@ Append-only. Format: `YYYY-MM-DD HH:MM T#.# done|failed|blocked: one line`
 2026-12-02 18:56 T4.5 done: progress by 1s polling (broadcasting needs a second server); mid-scan progress test
 2026-12-02 21:02 M3-M4 QA review: FAIL, 1 must-fix (undo stuck when batch folder is gone); fixing
 2026-12-02 21:13 M3-M4 done: QA findings fixed (forget-batch for removed batch folder, review-folder refusal, keeper check); 302 tests pass
+2026-12-02 21:25 T5.3 done: apply/undo UI with confirm and summaries, Photos copy, P4/P5 help screens; folder round trip checked in headless Chrome

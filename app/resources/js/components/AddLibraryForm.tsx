@@ -1,5 +1,6 @@
 import { Form } from '@inertiajs/react';
-import { alert, panel, primaryButton, secondaryButton } from '@/components/styles';
+import { AccessHelp } from '@/components/PermissionHelp';
+import { panel, primaryButton } from '@/components/styles';
 import type { LibraryKind } from '@/types';
 
 interface Props {
@@ -54,15 +55,11 @@ export default function AddLibraryForm({ kind, title, hint, submit, placeholder,
                         />
 
                         {errors.permission_denied ? (
-                            <div role="alert" className={`${alert} flex flex-col items-start gap-3`}>
-                                <div className="flex flex-col gap-1">
-                                    <p className="font-medium">Permission needed</p>
-                                    <p>{errors.permission_denied}</p>
-                                </div>
-                                <button type="submit" disabled={processing} className={secondaryButton}>
-                                    Retry
+                            <AccessHelp kind={kind}>
+                                <button type="submit" disabled={processing} className={primaryButton}>
+                                    {processing ? 'Retrying…' : 'Retry'}
                                 </button>
-                            </div>
+                            </AccessHelp>
                         ) : (
                             problem && (
                                 <p role="alert" className="text-sm text-red-600 dark:text-red-400">
@@ -71,9 +68,16 @@ export default function AddLibraryForm({ kind, title, hint, submit, placeholder,
                             )
                         )}
 
-                        <button type="submit" disabled={processing} className={`${primaryButton} mt-auto self-start`}>
-                            {processing ? 'Adding…' : submit}
-                        </button>
+                        {/* The permission help has its own Retry. */}
+                        {!errors.permission_denied && (
+                            <button
+                                type="submit"
+                                disabled={processing}
+                                className={`${primaryButton} mt-auto self-start`}
+                            >
+                                {processing ? 'Adding…' : submit}
+                            </button>
+                        )}
                     </>
                 );
             }}

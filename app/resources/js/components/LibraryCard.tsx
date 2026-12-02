@@ -1,22 +1,20 @@
-import { Form, Link } from '@inertiajs/react';
+import { Link } from '@inertiajs/react';
+import BatchActions, { ForgetBatch } from '@/components/BatchActions';
+import BatchResult from '@/components/BatchResult';
 import GroupingSettings from '@/components/GroupingSettings';
-import { alert, panel, primaryButton, secondaryButton } from '@/components/styles';
+import LibraryProblem from '@/components/LibraryProblem';
+import ProgressBar from '@/components/ProgressBar';
+import ScanButton from '@/components/ScanButton';
+import { alert, panel, primaryButton } from '@/components/styles';
 import { isBusy, useLibraryProgress } from '@/components/useLibraryProgress';
 import { formatBytes, formatCount, plural } from '@/lib/format';
-import type { Library, LibraryError, LibraryKind, LibraryProgress, LibraryStats } from '@/types';
-
-const errorTitles: Record<LibraryError, string> = {
-    permission_denied: 'Permission needed',
-    not_found: 'Library not found',
-    unsupported: 'This library cannot be scanned',
-    busy: 'The library was busy',
-    failed: 'The scan did not finish',
-};
+import type { Library, LibraryProgress, LibraryStats } from '@/types';
 
 export default function LibraryCard({ library }: { library: Library }) {
     const { progress, offline } = useLibraryProgress(library);
     const busy = isBusy(progress.status);
     const { stats } = library;
+    const deniedAccess = progress.status === 'error' && progress.error_kind === 'permission_denied';
 
     return (
         <article className={`${panel} flex flex-col gap-4`}>
@@ -32,7 +30,7 @@ export default function LibraryCard({ library }: { library: Library }) {
 
             {(stats.photos > 0 || progress.status === 'ready') && <Stats stats={stats} />}
 
-            {busy && !progress.stalled && <ProgressBar progress={progress} />}
+            {busy && !progress.stalled && <ProgressBar progress={progress} kind={library.kind} />}
 
             {busy && progress.stalled && (
                 <p role="alert" className={alert}>
@@ -46,12 +44,7 @@ export default function LibraryCard({ library }: { library: Library }) {
                 </p>
             )}
 
-            {progress.status === 'error' && (
-                <div role="alert" className={`${alert} flex flex-col gap-1`}>
-                    <p className="font-medium">{errorTitles[progress.error_kind ?? 'failed']}</p>
-                    <p>{progress.error}</p>
-                </div>
-            )}
+            <LibraryProblem progress={progress} kind={library.kind} />
 
             {progress.status === 'idle' && (
                 <p className="text-sm text-neutral-500 dark:text-neutral-400">
@@ -59,7 +52,7 @@ export default function LibraryCard({ library }: { library: Library }) {
                 </p>
             )}
 
-            {progress.status === 'ready' && stats.groups === 0 && (
+            {progress.status === 'ready' && stats.groups === 0 && !library.last_batch && (
                 <p className="text-sm text-neutral-500 dark:text-neutral-400">
                     No bursts or duplicates to review. Nice and tidy.
                 </p>
@@ -67,81 +60,34 @@ export default function LibraryCard({ library }: { library: Library }) {
 
             {!busy && <Notes progress={progress} />}
 
-            {!busy && library.can_forget_batch && library.undo_batch && (
-                <ForgetBatch id={library.undo_batch.id} kind={library.kind} />
-            )}
+            {!busy && library.last_batch && <BatchResult batch={library.last_batch} library={library} />}
 
-            {(!busy || progress.stalled) && (
-                <div className="flex flex-wrap items-center gap-2">
-                    {progress.status === 'ready' && stats.groups > 0 && (
-                        <Link href={`/libraries/${library.id}/review`} className={primaryButton}>
-                            Review {plural(stats.groups, 'group')}
-                        </Link>
-                    )}
-                    <ScanButton id={library.id} progress={progress} />
-                </div>
+            <ForgetBatch library={library} progress={progress} />
+
+            <div className="flex flex-wrap items-center gap-2">
+                {progress.status === 'ready' && stats.groups > 0 && (
+                    <Link href={`/libraries/${library.id}/review`} className={primaryButton}>
+                        Review {plural(stats.groups, 'group')}
+                    </Link>
+                )}
+                <BatchActions library={library} progress={progress} />
+                {(!busy || progress.stalled) && !deniedAccess && (
+                    <ScanButton
+                        id={library.id}
+                        label={progress.status === 'idle' ? 'Scan' : 'Scan again'}
+                        primary={progress.status !== 'ready'}
+                    />
+                )}
+            </div>
+
+            {progress.status === 'error' && stats.rejects_pending > 0 && (
+                <p className="text-sm text-neutral-500 dark:text-neutral-400">
+                    Scan this library again before applying.
+                </p>
             )}
 
             {!busy && stats.photos > 0 && <GroupingSettings library={library} />}
         </article>
-    );
-}
-
-function ScanButton({ id, progress }: { id: number; progress: LibraryProgress }) {
-    let label = 'Scan again';
-    if (progress.status === 'idle') label = 'Scan';
-    if (progress.error_kind === 'permission_denied') label = 'Retry';
-
-    return (
-        <Form action={`/libraries/${id}/scan`} method="post" options={{ preserveScroll: true }}>
-            {({ processing }) => (
-                <button
-                    type="submit"
-                    disabled={processing}
-                    className={progress.status === 'ready' ? secondaryButton : primaryButton}
-                >
-                    {processing ? 'Starting…' : label}
-                </button>
-            )}
-        </Form>
-    );
-}
-
-const lostBatch: Record<LibraryKind, { notice: string; confirm: string }> = {
-    folder: {
-        notice: 'The review folder of the last apply is gone, so that apply cannot be undone.',
-        confirm:
-            'Forget this batch?\n\nIt can then never be undone from BurstHunter, and the library is scanned again. No file is changed or deleted.\n\nIf you only moved the review folder, cancel and put it back.',
-    },
-    apple_photos: {
-        notice: 'The last undo did not find its albums in Photos.',
-        confirm:
-            'Forget this batch?\n\nOnly do this if you deleted the albums yourself. If Photos had another library open, cancel, open this one and undo again.\n\nNo photo or album is changed, and the library is scanned again.',
-    },
-};
-
-/** For a batch that can no longer be undone: until it goes, earlier ones cannot be undone either. */
-function ForgetBatch({ id, kind }: { id: number; kind: LibraryKind }) {
-    const { notice, confirm } = lostBatch[kind];
-
-    return (
-        <Form
-            action={`/batches/${id}`}
-            method="delete"
-            options={{ preserveScroll: true }}
-            onBefore={() => window.confirm(confirm)}
-            className={`${alert} flex flex-col items-start gap-2`}
-        >
-            {({ processing, errors }) => (
-                <>
-                    <p>{notice}</p>
-                    <button type="submit" disabled={processing} className={secondaryButton}>
-                        {processing ? 'Forgetting…' : 'Forget this batch'}
-                    </button>
-                    {errors.forget && <p role="alert">{errors.forget}</p>}
-                </>
-            )}
-        </Form>
     );
 }
 
@@ -162,37 +108,6 @@ function Stats({ stats }: { stats: LibraryStats }) {
                 </div>
             ))}
         </dl>
-    );
-}
-
-function ProgressBar({ progress }: { progress: LibraryProgress }) {
-    const { status, progress_done: done, progress_total: total } = progress;
-    const counted = status === 'scanning' && total > 0;
-    const percent = counted ? Math.min(100, Math.round((done / total) * 100)) : undefined;
-
-    let label = 'Looking for new photos…';
-    if (status === 'grouping') label = 'Grouping similar shots…';
-    if (status === 'applying') label = 'Applying your rejects…';
-    if (status === 'undoing') label = 'Undoing the last apply…';
-    if (counted) label = `Analysing ${formatCount(done)} of ${plural(total, 'new or changed photo')}`;
-
-    return (
-        <div className="flex flex-col gap-2">
-            <div
-                role="progressbar"
-                aria-label={label}
-                aria-valuemin={0}
-                aria-valuemax={100}
-                aria-valuenow={percent}
-                className="h-1.5 overflow-hidden rounded-full bg-neutral-200 dark:bg-white/10"
-            >
-                <div
-                    className={`h-full rounded-full bg-sky-500 transition-[width] duration-500 ${percent === undefined ? 'w-full animate-pulse opacity-50' : ''}`}
-                    style={percent === undefined ? undefined : { width: `${percent}%` }}
-                />
-            </div>
-            <p className="text-sm text-neutral-500 tabular-nums dark:text-neutral-400">{label}</p>
-        </div>
     );
 }
 

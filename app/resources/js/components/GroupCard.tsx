@@ -12,6 +12,8 @@ const keepFocus = (event: MouseEvent) => event.preventDefault();
 interface Props {
     group: ReviewGroup;
     active: boolean;
+    /** No decisions can be made just now. */
+    locked: boolean;
     onActivate: () => void;
     onToggle: (photoId: number) => void;
     onKeepAll: () => void;
@@ -19,7 +21,16 @@ interface Props {
     onOpen: (photo: ReviewPhoto) => void;
 }
 
-export default function GroupCard({ group, active, onActivate, onToggle, onKeepAll, onRejectOthers, onOpen }: Props) {
+export default function GroupCard({
+    group,
+    active,
+    locked,
+    onActivate,
+    onToggle,
+    onKeepAll,
+    onRejectOthers,
+    onOpen,
+}: Props) {
     const first = group.photos[0];
     const title = group.kind === 'burst' ? 'Burst' : 'Duplicates';
 
@@ -45,10 +56,22 @@ export default function GroupCard({ group, active, onActivate, onToggle, onKeepA
                     </p>
                 </div>
                 <div className="flex gap-2">
-                    <button type="button" onMouseDown={keepFocus} onClick={onKeepAll} className={secondaryButton}>
+                    <button
+                        type="button"
+                        disabled={locked}
+                        onMouseDown={keepFocus}
+                        onClick={onKeepAll}
+                        className={secondaryButton}
+                    >
                         Keep all
                     </button>
-                    <button type="button" onMouseDown={keepFocus} onClick={onRejectOthers} className={secondaryButton}>
+                    <button
+                        type="button"
+                        disabled={locked}
+                        onMouseDown={keepFocus}
+                        onClick={onRejectOthers}
+                        className={secondaryButton}
+                    >
                         Reject others
                     </button>
                 </div>
@@ -59,6 +82,7 @@ export default function GroupCard({ group, active, onActivate, onToggle, onKeepA
                     <Thumb
                         key={photo.id}
                         photo={photo}
+                        locked={locked}
                         position={index < 9 ? index + 1 : null}
                         onToggle={() => onToggle(photo.id)}
                         onOpen={() => onOpen(photo)}
@@ -71,13 +95,14 @@ export default function GroupCard({ group, active, onActivate, onToggle, onKeepA
 
 interface ThumbProps {
     photo: ReviewPhoto;
+    locked: boolean;
     /** The key that picks this photo. */
     position: number | null;
     onToggle: () => void;
     onOpen: () => void;
 }
 
-function Thumb({ photo, position, onToggle, onOpen }: ThumbProps) {
+function Thumb({ photo, locked, position, onToggle, onOpen }: ThumbProps) {
     const [missing, setMissing] = useState(false);
     const rejected = photo.decision === 'reject';
     const kept = photo.decision === 'keep';
@@ -88,6 +113,7 @@ function Thumb({ photo, position, onToggle, onOpen }: ThumbProps) {
                 <button
                     type="button"
                     data-thumb
+                    disabled={locked}
                     aria-pressed={kept}
                     aria-label={`Keep ${photo.name}${photo.is_best ? ', the best shot' : ''}`}
                     title={photo.name}

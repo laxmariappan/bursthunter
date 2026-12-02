@@ -1,7 +1,12 @@
 import { Link, router, usePage } from '@inertiajs/react';
 import { useEffect, useEffectEvent, useRef, useState } from 'react';
+import BatchActions, { ForgetBatch } from '@/components/BatchActions';
+import BatchResult from '@/components/BatchResult';
 import GroupCard from '@/components/GroupCard';
+import LibraryProblem from '@/components/LibraryProblem';
 import Lightbox from '@/components/Lightbox';
+import ProgressBar from '@/components/ProgressBar';
+import ScanButton from '@/components/ScanButton';
 import { alert, secondaryButton } from '@/components/styles';
 import { useDecisions } from '@/components/useDecisions';
 import { isBusy, useLibraryProgress } from '@/components/useLibraryProgress';
@@ -20,7 +25,10 @@ const shortcuts = [
 
 export default function Review({ library, groups }: ReviewProps) {
     const decisions = useDecisions(groups.data);
-    const { progress } = useLibraryProgress(library, REVIEW_PROPS);
+    const { progress, offline } = useLibraryProgress(library, REVIEW_PROPS);
+    const busy = isBusy(progress.status);
+    // The server refuses decisions while an apply or undo has the library.
+    const locked = progress.status === 'applying' || progress.status === 'undoing';
     const { toast } = usePage().flash;
     const { status } = usePage().props;
 
@@ -76,8 +84,8 @@ export default function Review({ library, groups }: ReviewProps) {
         if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
 
         const target = event.target instanceof Element ? event.target : null;
-        if (target?.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"]), dialog'))
-            return;
+        if (target?.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return;
+        if (document.querySelector('dialog[open]')) return;
         // On a focused link or button `Enter` keeps its usual meaning; on a photo it means "next group".
         if (event.key === 'Enter' && target?.closest('a, button:not([data-thumb])')) return;
 
@@ -90,7 +98,7 @@ export default function Review({ library, groups }: ReviewProps) {
 
         if (event.key === 'ArrowLeft') move(-1);
         else if (event.key === 'ArrowRight' || event.key === 'Enter') move(1);
-        else if (event.repeat) return;
+        else if (event.repeat || locked) return;
         else if (/^[1-9]$/.test(event.key)) decisions.pick(group.id, Number(event.key));
         else if (event.key === 'k') decisions.keepAll(group.id);
         else if (event.key === 'x') decisions.rejectOthers(group.id);
@@ -134,13 +142,33 @@ export default function Review({ library, groups }: ReviewProps) {
                     </p>
                 </header>
 
-                {isBusy(progress.status) && (
-                    <p role="status" className={alert}>
-                        {progress.stalled
-                            ? 'Work on this library seems to have stopped. Start a scan again from Libraries.'
-                            : 'This library is being worked on. The groups refresh when it is done.'}
+                {busy && !progress.stalled && <ProgressBar progress={progress} kind={library.kind} />}
+
+                {busy && progress.stalled && (
+                    <p role="alert" className={alert}>
+                        The work on this library seems to have stopped. You can safely start a scan.
                     </p>
                 )}
+
+                {offline && (
+                    <p role="status" className="text-sm text-amber-700 dark:text-amber-300">
+                        Cannot reach BurstHunter. Still trying…
+                    </p>
+                )}
+
+                <LibraryProblem progress={progress} kind={library.kind} />
+
+                {!busy && library.last_batch && <BatchResult batch={library.last_batch} library={library} />}
+
+                <ForgetBatch library={library} progress={progress} />
+
+                <div className="flex flex-wrap items-center gap-2 empty:hidden">
+                    <BatchActions library={library} progress={progress} saving={decisions.saving} />
+                    {(progress.stalled ||
+                        (progress.status === 'error' && progress.error_kind !== 'permission_denied')) && (
+                        <ScanButton id={library.id} label="Scan again" />
+                    )}
+                </div>
 
                 {notice && (
                     <p role="status" className={alert}>
@@ -154,9 +182,11 @@ export default function Review({ library, groups }: ReviewProps) {
                             {groups.total === 0 ? 'Nothing to review' : 'Nothing on this page'}
                         </h2>
                         <p className="text-neutral-500 dark:text-neutral-400">
-                            {groups.total === 0
-                                ? 'No bursts or duplicates here. You can change the grouping settings on the Libraries page.'
-                                : 'There are fewer groups than there were.'}
+                            {groups.total > 0 && 'There are fewer groups than there were.'}
+                            {groups.total === 0 &&
+                                (library.last_batch?.status === 'applied'
+                                    ? 'All done here. Nothing else is waiting for review.'
+                                    : 'No bursts or duplicates here. You can change the grouping settings on the Libraries page.')}
                         </p>
                         <Link href={groups.total === 0 ? '/' : groups.first_page_url} className={secondaryButton}>
                             {groups.total === 0 ? 'Back to libraries' : 'Go to the first page'}
@@ -168,6 +198,7 @@ export default function Review({ library, groups }: ReviewProps) {
                             key={group.id}
                             group={group}
                             active={position === index}
+                            locked={locked}
                             onActivate={() => activate(position)}
                             onToggle={(photoId) => decisions.toggle(group.id, photoId)}
                             onKeepAll={() => decisions.keepAll(group.id)}

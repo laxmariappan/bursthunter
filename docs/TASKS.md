@@ -53,7 +53,7 @@ Repo layout target:
 ## M5: UI (Inertia + React + Tailwind)
 - [x] **T5.1** Home: libraries list with stats, "Add Folder" + "Add Apple Photos" forms, scan buttons, progress bars. Owner: `frontend`. Verify: build passes; page renders in smoke test.
 - [x] **T5.2** Review: group cards, best highlighted, keep/reject toggles, scores, keyboard shortcuts (PRD F8), pagination. Owner: `frontend`. Verify: build passes; component tests if the stack has them.
-- [ ] **T5.3** Apply/summary + Undo UI; Photos-specific copy ("Added to album, delete them in Photos"). Permission help screens (P4, P5). Owner: `frontend`. Verify: build passes.
+- [x] **T5.3** Apply/summary + Undo UI; Photos-specific copy ("Added to album, delete them in Photos"). Permission help screens (P4, P5). Owner: `frontend`. Verify: build passes.
 - [ ] **T5.4** Polish: empty states, loading skeletons, dark mode, a tiny logo. Calm, photo-first design. Owner: `frontend`. Verify: build passes.
 
 ## M6: Ship
