@@ -21,3 +21,4 @@ Append-only. Format: `YYYY-MM-DD HH:MM T#.# done|failed|blocked: one line`
 2026-12-02 16:25 T2.1 done: Photos schema section in DECISIONS (unverified: no Full Disk Access)
 2026-12-02 16:25 T2.2 done: photos_source: read-only DB copy, both schemas, original/derivative resolution; fake-library tests
 2026-12-02 16:30 T2.3 done: photos_albums: argv-only AppleScript, 200-item chunks, undo deletes only BurstHunter albums by id; fake runner tests
+2026-12-02 16:30 checkpoint: Mac battery 1%. Committed through T2.3. Next T2.4. Any uncommitted changes after a shutdown are a partial T2.4: review before committing.
