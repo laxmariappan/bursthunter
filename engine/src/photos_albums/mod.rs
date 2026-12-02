@@ -23,6 +23,8 @@ use serde::{Deserialize, Serialize};
 use crate::photos_source::is_uuid;
 
 pub use jiff::civil::Date;
+#[cfg(test)]
+use runner::EVENT_TIMEOUT;
 pub use runner::{Osascript, Script, ScriptOutput, ScriptRunner};
 
 /// Starts the name of every album BurstHunter creates. The scripts check it too.
@@ -206,10 +208,25 @@ pub struct AlbumResult {
     pub not_found: Vec<AssetId>,
 }
 
+impl AlbumResult {
+    /// Every photo was asked for and Photos knew none, so nothing was put into the album.
+    pub fn nothing_found(&self) -> bool {
+        self.requested > 0 && self.not_found.len() == self.requested
+    }
+}
+
 /// The albums that exist now, whether or not [`apply`] got to the end.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ApplyReport {
     pub albums: Vec<AlbumResult>,
+}
+
+impl ApplyReport {
+    /// Photos knew none of the photos for any album: most likely it has another library open than the one that
+    /// was scanned. Tell the user, and offer [`remove_empty`].
+    pub fn nothing_found(&self) -> bool {
+        !self.albums.is_empty() && self.albums.iter().all(AlbumResult::nothing_found)
+    }
 }
 
 #[derive(Debug)]
@@ -367,6 +384,18 @@ pub fn undo(runner: &dyn ScriptRunner, albums: &[CreatedAlbum]) -> UndoReport {
     report
 }
 
+/// Removes those albums of `report` that [`AlbumResult::nothing_found`] says got nothing. Albums that received
+/// photos, or whose chunks did not all succeed, are left for [`undo`].
+pub fn remove_empty(runner: &dyn ScriptRunner, report: &ApplyReport) -> UndoReport {
+    let empty: Vec<_> = report
+        .albums
+        .iter()
+        .filter(|result| result.nothing_found())
+        .map(|result| result.album.clone())
+        .collect();
+    undo(runner, &empty)
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -448,6 +477,14 @@ mod tests {
         assert_eq!(NAME_PREFIX, format!("BurstHunter {} ", char::from_u32(8211).unwrap()));
         for source in [ADD, DELETE] {
             assert!(source.contains("set requiredPrefix to \"BurstHunter \" & (character id 8211) & \" \""));
+        }
+    }
+
+    #[test]
+    fn every_script_gives_photos_the_same_time_per_event() {
+        let wanted = format!("with timeout of {} seconds", EVENT_TIMEOUT.as_secs());
+        for (name, source) in SOURCES {
+            assert!(source.contains(&wanted), "{name}");
         }
     }
 

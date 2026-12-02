@@ -146,9 +146,6 @@ Models in `app/src/models/` (`Library`, `Photo`, `Group`, `Batch`, each with a f
 ## Progress transport
 (filled by T4.5: broadcasting or polling, and why)
 
-## Photos schema
-(filled by T2.1: tables/columns used, macOS version, verified or unverified)
-
 ## Other
 
 ## Thumbnails and HEIC (T1.6, S1)
@@ -224,7 +221,9 @@ Columns read from that table (all required):
 ## Photos source (T2.2)
 `photos_source::read(library, cache_dir)` returns a `Listing`: assets not in the trash, each with its file or `None`, and `Counts`. Only tested against fake libraries (`fixtures::FakeLibrary`).
 - SQLite: `rusqlite` 0.43 with `bundled`; its `libsqlite3-sys` 0.40.0 is the version the app's `sqlx` already locks (only one may be linked).
-- The library is only read. The database, `-wal` and `-shm` are copied into a new 0700 folder under `cache_dir` (refused inside any `*.photoslibrary`), the copy is opened read-only, and the folder is removed before returning. A killed process can leave a `photos-db-*` folder behind; it holds personal data.
+- The library is only read. The database, `-wal` and `-shm` are copied into a new 0700 folder under `cache_dir` (refused inside any `*.photoslibrary`), the copy is opened read-only, and the folder is removed before returning.
+- A killed process leaves its `photos-db-*` folder (a copy of the database). Every `read`, and `photos_source::sweep(cache_dir)`, removes abandoned ones: each owner keeps `owner.lock` in its folder locked, and the cache folder is locked while folders are made or swept. Links are not entered, only our file names are removed, nothing recursively.
+- `database/` and the three database files must resolve inside the library, else `OutsideLibrary`.
 - Live WAL: no lock is taken (that would write into the library). Size and mtime of the database and `-wal` must be the same before and after copying all three, else it is retried (5 attempts, then `PhotosError::Busy`).
 - Errors are typed: `PermissionDenied` (PRD P4; macOS's "Operation not permitted" maps to it), `NoAssetTable`, `MissingColumns`, `NoDatabase`, `OutsideLibrary`, `Busy` and others.
 - Videos and any `ZKIND` but 0 are skipped and counted; rows without a well-formed UUID too. Hidden photos are listed and flagged: showing them is the caller's decision.
@@ -238,7 +237,8 @@ Columns read from that table (all required):
 - Constant scripts in `engine/src/photos_albums/scripts/`, run as `/usr/bin/osascript - <args>` with the script on stdin. Data is only ever `argv`; asset UUIDs and album ids are validated types.
 - Removal: `photos_albums::undo` finds albums by the id returned at creation, never by name, and only while the name still starts with `BurstHunter – ` (renamed ones are left alone). `Photos.sdef` says `delete` works on albums and folders only; a unit test keeps the single `delete` to that one album.
 - Names: `BurstHunter – Review YYYY-MM-DD` and `… Best …`, with ` (2)`, ` (3)` if taken. No album for an empty list.
-- `apply(runner, date, rejects, keepers, record)`: `record` gets each album before anything is added to it; if it fails, the empty album is removed again. `ApplyError.report` lists what exists after a failure. 200 photos per script, 300 s Apple event timeout, process killed after 330 s.
+- `apply(runner, date, rejects, keepers, record)`: `record` gets each album before anything is added to it; if it fails, the empty album is removed again. `ApplyError.report` lists what exists after a failure. 200 photos per script, 300 s Apple event timeout. The process is only killed after 330 s plus 10 s per argument (about 39 minutes for a full chunk).
+- `ApplyReport::nothing_found()` (probably another library is open) and `remove_empty(runner, &report)`, which removes only albums for which every photo was reported unknown.
 - Errors: -1743 is `NotAuthorized`; -1712, -600, -609 and the process timeout are `NotResponding`. osascript's message text is dropped, as it can quote names or ids.
 - A timeout or crash while creating can leave an empty album whose id we never got.
 - Assumptions: media item id is `<UUID>/L0/001` (the bare UUID is tried next); an unknown item or album gives error -1728; `album id` also finds an album the user moved into a folder.
@@ -253,7 +253,7 @@ Columns read from that table (all required):
 - Thumbnails inside the scanned library are refused, even from a cache opened for another one.
 
 ## Deferred from M2 QA
-- T4.x: sweep stale `photos-db-*` copies left in the cache dir by a killed read (M2 QA 1).
-- T4.4/T5: if Photos has another library open, apply makes albums with every id not found: warn, keep the batch undoable (M2 QA 2).
+- T4.1: call `photos_source::sweep` on the Photos cache dir when the app starts (M2 QA 1; scans already sweep).
+- T4.4/T5: when `ApplyReport::nothing_found()`, warn that Photos probably has another library open, offer `remove_empty`, and keep the batch undoable (M2 QA 2). A partly unfound apply needs the warning too.
 - T4.1: attach `Sips` to the Photos thumbnail cache, since a HEIC original wins over a JPEG derivative (M2 QA 5).
-- Nice-to-fix: symlinked `database/` followed read-only (3), fixture test passes real `$HOME/Pictures` path (4), 330 s kill vs 300 s script timeout (6), empty "Photos schema" placeholder and a "library unchanged" manual step (7).
+- Fixed in the engine after the review: 1, 3, 4, 6, 7 and the engine side of 2.

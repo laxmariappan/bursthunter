@@ -113,10 +113,15 @@ impl FakeLibrary {
 
     /// Creates `parent/`[`FAKE_LIBRARY`]. Fails if it is there already.
     pub fn create(parent: &Path, table: AssetTable) -> Result<Self, FixtureError> {
-        let parent = allowed(parent)?;
+        let home = env::var_os("HOME").map(PathBuf::from);
+        Self::create_for(parent, table, home.as_deref())
+    }
+
+    fn create_for(parent: &Path, table: AssetTable, home: Option<&Path>) -> Result<Self, FixtureError> {
+        let parent = allowed(parent, home)?;
         fs::create_dir_all(&parent).map_err(io(&parent))?;
         // Again, now that all of it exists.
-        let root = allowed(&parent)?.join(FAKE_LIBRARY);
+        let root = allowed(&parent, home)?.join(FAKE_LIBRARY);
         fs::create_dir(&root).map_err(|error| match error.kind() {
             ErrorKind::AlreadyExists => FixtureError::WouldOverwrite(root.clone()),
             _ => io(&root)(error),
@@ -191,10 +196,9 @@ impl FakeLibrary {
 }
 
 /// The physical location of `parent`, or an error if no fake library may be created there.
-fn allowed(parent: &Path) -> Result<PathBuf, FixtureError> {
-    let home = env::var_os("HOME").map(PathBuf::from);
+fn allowed(parent: &Path, home: Option<&Path>) -> Result<PathBuf, FixtureError> {
     // Refuses ~/Pictures and anything inside a Photos library.
-    let resolved = destination::check(parent, home.as_deref())?;
+    let resolved = destination::check(parent, home)?;
     let temp = paths::resolve(&env::temp_dir()).map_err(|(at, source)| io(&at)(source))?;
     let parts: Vec<_> = resolved.components().map(Component::as_os_str).collect();
     let in_fixtures = parts
@@ -207,5 +211,23 @@ fn allowed(parent: &Path) -> Result<PathBuf, FixtureError> {
             path: resolved,
             reason: "it is neither a temporary directory nor under .bursthunter-data/fixtures",
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A made-up home: if the guard ever fails, nothing of the user's is written to.
+    #[test]
+    fn no_fake_library_is_created_in_pictures() {
+        let home = tempfile::tempdir().unwrap();
+        let pictures = home.path().join("Pictures");
+        fs::create_dir(&pictures).unwrap();
+        for parent in [pictures.clone(), pictures.join("deeper")] {
+            let result = FakeLibrary::create_for(&parent, AssetTable::Asset, Some(home.path()));
+            assert!(matches!(result, Err(FixtureError::ForbiddenDestination { .. })));
+        }
+        assert_eq!(fs::read_dir(pictures).unwrap().count(), 0);
     }
 }

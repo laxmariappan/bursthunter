@@ -27,3 +27,4 @@ Append-only. Format: `YYYY-MM-DD HH:MM T#.# done|failed|blocked: one line`
 2026-12-02 16:37 M2 done: QA PASS, no must-fix; follow-ups recorded in DECISIONS "Deferred from M2 QA"
 2026-12-02 17:45 checkpoint: battery about empty. Tree clean through M2 QA. Next T3.1. Uncommitted changes after a shutdown are a partial T3.1: review before committing.
 2026-12-02 17:52 T3.1 done: migrations + models for libraries/photos/groups/batches; SQLite WAL + busy timeout; 9 model tests
+2026-12-02 17:55 M2 QA findings applied (stale DB copy sweep, symlinked database refused, timeouts, docs)

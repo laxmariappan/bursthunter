@@ -367,8 +367,7 @@ fn the_fake_library_writer_only_creates_new_libraries_in_safe_places() {
     assert!(matches!(again, Err(FixtureError::WouldOverwrite(_))));
 
     let here = Path::new(env!("CARGO_MANIFEST_DIR")).join("not-a-fixture-dir");
-    let pictures = Path::new(&std::env::var_os("HOME").unwrap()).join("Pictures");
-    for parent in [here.as_path(), &pictures, setup.library.root()] {
+    for parent in [here.as_path(), setup.library.root()] {
         let result = FakeLibrary::create(parent, AssetTable::Asset);
         assert!(
             matches!(result, Err(FixtureError::ForbiddenDestination { .. })),

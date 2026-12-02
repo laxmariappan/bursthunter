@@ -2,7 +2,8 @@
 //!
 //! The `.photoslibrary` package is **only ever read**. Nothing is created, changed, moved or locked inside it:
 //! the database is copied (with its `-wal` and `-shm` files) into the caller's cache directory, only that copy
-//! is opened, read-only, and the copy is removed before [`read`] returns.
+//! is opened, read-only, and the copy is removed before [`read`] returns. A copy left by a killed process is
+//! removed by the next [`read`] or [`sweep`].
 //!
 //! The database schema is private and changes between macOS versions, so the asset table and its columns are
 //! looked up at run time; anything missing is a [`PhotosError`], never a guess.
@@ -124,6 +125,7 @@ pub enum PhotosError {
     Busy,
     #[error("will not copy the database to {0}: it is inside a Photos library")]
     ForbiddenCache(PathBuf),
+    /// The database, `originals/` or the renditions are links to somewhere else.
     #[error("{0} leads outside the Photos library")]
     OutsideLibrary(PathBuf),
     #[error("cannot use {path}: {source}")]
@@ -179,6 +181,17 @@ pub fn read(library: &Path, cache_dir: &Path) -> Result<Listing, PhotosError> {
     })
 }
 
+/// Removes the database copies that killed processes left in `cache_dir`, and says how many. Copies in use, by
+/// this process or another, are left alone. [`read`] does this itself; call it when the app starts too, so that
+/// no copy stays until the next scan.
+pub fn sweep(cache_dir: &Path) -> Result<usize, PhotosError> {
+    let cache = check_cache(cache_dir)?;
+    if !cache.is_dir() {
+        return Ok(0);
+    }
+    snapshot::sweep(&cache)
+}
+
 /// An I/O error met while reading inside `library`.
 fn library_error(library: &Path, path: &Path, source: io::Error) -> PhotosError {
     if source.kind() == ErrorKind::PermissionDenied {
@@ -209,18 +222,19 @@ fn open_library(library: &Path) -> Result<PathBuf, PhotosError> {
 
 /// The physical location of `dir`, created if needed. Nothing is created if it is refused.
 fn open_cache(dir: &Path) -> Result<PathBuf, PhotosError> {
-    let check = |dir: &Path| {
-        let resolved = paths::resolve(dir).map_err(|(path, source)| PhotosError::Io { path, source })?;
-        if resolved.iter().any(is_photos_library) {
-            return Err(PhotosError::ForbiddenCache(resolved));
-        }
-        Ok(resolved)
-    };
-    let resolved = check(dir)?;
+    let resolved = check_cache(dir)?;
     fs::create_dir_all(&resolved).map_err(|source| PhotosError::Io {
         path: resolved.clone(),
         source,
     })?;
     // Again, now that all of it exists.
-    check(&resolved)
+    check_cache(&resolved)
+}
+
+fn check_cache(dir: &Path) -> Result<PathBuf, PhotosError> {
+    let resolved = paths::resolve(dir).map_err(|(path, source)| PhotosError::Io { path, source })?;
+    if resolved.iter().any(is_photos_library) {
+        return Err(PhotosError::ForbiddenCache(resolved));
+    }
+    Ok(resolved)
 }

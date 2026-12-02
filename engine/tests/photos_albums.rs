@@ -5,7 +5,7 @@ use std::io::{self, ErrorKind};
 
 use bursthunter_engine::photos_albums::{
     AlbumId, AlbumKind, ApplyFailure, AssetId, CHUNK, CreatedAlbum, Date, Script, ScriptError, ScriptOutput,
-    ScriptRunner, add_script, apply, create_script, delete_script, undo,
+    ScriptRunner, add_script, apply, create_script, delete_script, remove_empty, undo,
 };
 
 fn date() -> Date {
@@ -295,4 +295,42 @@ fn undo_runs_nothing_for_a_record_without_our_name() {
     let report = undo(&fake, &[album("A", "Holidays"), album("B", "BurstHunter - Review")]);
     assert_eq!(report.failed.len(), 2);
     assert!(fake.verbs().is_empty());
+}
+
+#[test]
+fn albums_that_got_nothing_are_reported_and_can_be_removed() {
+    let rejects = ids(CHUNK + 1);
+    let keepers = ids(1);
+    // As with another library open: Photos knows none of the photos.
+    let other_library =
+        Fake::new(|_, script| (verb(script) == Verb::Add).then(|| Ok(reply(&script.args()[1..].join("\n")))));
+    let report = apply(&other_library, date(), &rejects, &keepers, |_| Ok(())).unwrap();
+    assert!(report.nothing_found());
+
+    let cleaner = Fake::working();
+    let removed = remove_empty(&cleaner, &report);
+    assert_eq!(removed.deleted.len(), 2);
+    assert_eq!(cleaner.verbs(), [Verb::Delete, Verb::Delete]);
+
+    // One album received its photo; the other nothing.
+    let missing = keepers[0].as_str().to_owned();
+    let fake = Fake::new(move |number, _| (number == 3).then(|| Ok(reply(&missing))));
+    let report = apply(&fake, date(), &ids(1), &keepers, |_| Ok(())).unwrap();
+    assert!(!report.nothing_found());
+    let removed = remove_empty(&Fake::working(), &report);
+    assert_eq!(removed.deleted, [report.albums[1].album.clone()]);
+}
+
+#[test]
+fn an_album_whose_chunks_did_not_all_succeed_is_not_called_empty() {
+    let fake = Fake::new(|number, script| match number {
+        1 => Some(Ok(reply(&script.args()[1..].join("\n")))),
+        2 => Some(failure(-1712)),
+        _ => None,
+    });
+    let error = apply(&fake, date(), &ids(CHUNK + 1), &[], |_| Ok(())).unwrap_err();
+    assert!(!error.report.nothing_found());
+    let cleaner = Fake::working();
+    assert!(remove_empty(&cleaner, &error.report).deleted.is_empty());
+    assert!(cleaner.verbs().is_empty());
 }
