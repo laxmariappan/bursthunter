@@ -127,3 +127,65 @@ public/build/assets/app-BNOKSKfM.js               344.82 kB │ gzip: 107.84 kB
 
 verify OK
 ```
+
+## M2: Apple Photos source, engine side (reviewed 2026-12-02, HEAD 4f28a96)
+
+Verdict: **PASS** (no must-fix). Everything about a real Photos library and real album scripts is **unverified** (fake libraries and a fake script runner only).
+
+| ID | Result | Evidence |
+|---|---|---|
+| P1 (engine) | PASS | `Source::Photos` takes any path (`src/source.rs:27`); `what_is_not_a_readable_library_is_a_typed_error`. Default path and Home form not due |
+| P2 | PASS on fakes, gap (fix 3) | `lists_photos_and_counts_what_is_local_in_both_schemas`, `reads_a_library_in_use_without_changing_it_and_removes_the_copy`, `the_database_is_never_copied_into_a_photos_library`, `an_unknown_schema_is_a_typed_error`; DECISIONS "Photos schema" marked unverified; BLOCKERS T2.1 |
+| P3 (engine) | PASS | `the_largest_picture_among_the_derivatives_stands_in`, `a_raw_original_gives_way_to_its_derivative`, `hidden_trashed_and_missing_photos_are_not_analysed_and_derivatives_stand_in`. UI count not due |
+| P4 (engine) | PASS | `a_database_we_may_not_read_is_a_permission_error`, `a_refused_copy_is_a_permission_error` (EPERM). Screen not due |
+| P5 (engine) | PASS on fakes, risk (fix 2) | `builders_keep_the_script_constant_and_pass_data_as_arguments` (chunks 200/200/50), `apply_creates_both_albums_and_records_each_before_adding_to_it`, `a_refused_permission_is_its_own_error` |
+| P6 (engine) | PASS on fakes | `no_script_can_delete_a_media_item`, `undo_removes_by_id_and_says_what_happened_to_each`, `undo_runs_nothing_for_a_record_without_our_name`; `scripts/delete_album.applescript` has one `delete`, on `album id`, after the prefix check |
+| P7 (engine) | PASS | `a_photos_rescan_analyses_only_what_changed`, `a_changed_asset_has_a_new_modification_date` |
+| T2.4, T2.5 | PASS | `folder_fixtures_group_as_expected_through_the_pipeline`, `fake_photos_fixtures_group_exactly_like_the_folder`; `docs/MANUAL_TESTS.md` exists (read, not run) |
+| §4.1-4.3, §8 | PASS | see safety rules; schema detected, not assumed; chunks of 200; no network or AI code added in the engine |
+
+### Safety rules
+
+- `.photoslibrary`: only read. Removals in the new code are `src/photos_source/snapshot.rs:60,86`, both on our own copy in the cache. New QA test `a_whole_photos_scan_with_thumbnails_leaves_the_library_untouched` passes (content and mtimes equal, cache left empty).
+- Copy: new 0700 folder, files 0600, only the copy opened, read-only (`schema.rs:57-60`); removed on success and error. Not on a killed process (fix 1).
+- Injection: scripts are constants sent on stdin, data only as `argv`; `AssetId` and `AlbumId` are validated; SQL uses fixed names only.
+- Path escape: `stored_locations_cannot_lead_out_of_the_library`, `originals_that_are_a_link_out_of_the_library_are_an_error`. `database/` is not contained (fix 3).
+- No test sends anything to Photos. The only real `osascript` run is `osascript_hands_arguments_over_unchanged` (`runner.rs:157`), whose script addresses no application.
+- `unwrap()`/`expect()`: test code only; denied by `src/lib.rs:2`; clippy clean. Engine opens no sockets.
+
+### Fix list
+
+1. Should (before T4.x). A process killed during `read` leaves `cache/photos-db-*` (a copy of the whole Photos database) for good: nothing sweeps it. Probe `a_database_copy_left_by_a_killed_process_is_swept` fails. Sweep stale folders on app start or before the next copy.
+2. Should (T4.4, T5). With another library open in Photos, `apply` still creates albums there and reports every photo `not_found` (`photos_albums/mod.rs:264-302`; DECISIONS "Photos albums"). The caller must say so and keep the batch undoable; better, remove albums that received nothing. (code reading)
+3. Nice. `database/` or `Photos.sqlite` may be a link out of the library and is followed (`snapshot.rs:75,129`), unlike `originals/`. Read-only. Probe `a_database_folder_that_links_out_of_the_library_is_refused` fails.
+4. Nice. `engine/tests/photos_source.rs`, `the_fake_library_writer_only_creates_new_libraries_in_safe_places`, passes the real `$HOME/Pictures` to the writer; if the guard regressed, the test would write there. Use a fake home.
+5. Nice. A HEIC original is chosen even when a JPEG derivative exists (`files.rs:76`); the backend must attach `Sips` to the Photos thumbnail cache, else such photos are only counted unsupported. (code reading)
+6. Nice. Scripts set a 300 s timeout per Apple event but the process is killed after 330 s in total (`runner.rs:12`), so a slow 200-photo chunk can be cut off part way. (code reading)
+7. Nice. `DECISIONS.md` still has the empty placeholder "Photos schema (filled by T2.1...)" above the real section. `MANUAL_TESTS.md` has no step proving the library files are unchanged after a read.
+
+Probes: `engine/tests/qa_m2.rs` (`cargo test --test qa_m2 -- --ignored`; both fail today). After adding it: `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` clean.
+
+### `scripts/verify.sh`, final 20 lines (exit 0; 196 tests passed, 2 ignored; run before `qa_m2.rs` was added)
+
+```text
+
+== app: frontend build
+transforming...
+✓ 646 modules transformed.
+rendering chunks...
+computing gzip size...
+public/build/manifest.json                          1.78 kB │ gzip:   0.44 kB
+public/build/assets/laravel-CCbr4B_e.svg            6.56 kB │ gzip:   2.20 kB
+public/build/assets/sky-BTTfQZfb.webp             167.08 kB
+public/build/assets/app-TTOXJd82.css                8.12 kB │ gzip:   2.60 kB
+public/build/assets/jsx-runtime-BZi9cxqW.js         0.43 kB │ gzip:   0.30 kB
+public/build/assets/Error-CNqFv-Dn.js               0.51 kB │ gzip:   0.30 kB
+public/build/assets/rolldown-runtime-WkwZ5CU-.js    0.59 kB │ gzip:   0.36 kB
+public/build/assets/Welcome-BG1WoHAR.js             1.54 kB │ gzip:   0.85 kB
+public/build/assets/terrain-QwPJpEoY.js           165.37 kB │ gzip:  51.36 kB
+public/build/assets/app-BNOKSKfM.js               344.82 kB │ gzip: 107.84 kB
+
+✓ built in 293ms
+
+verify OK
+```

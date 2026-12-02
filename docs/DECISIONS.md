@@ -238,3 +238,9 @@ Columns read from that table (all required):
 - **Hidden Photos assets are left alone:** not analysed, thumbnailed, grouped or put in albums; only counted. The user hid them, and an album would show them again. A photo hidden later appears in `gone`.
 - `gone` also lists photos that are no longer downloaded. `FakeLibrary::from_fixtures` copies a fixture folder into a fake library.
 - Thumbnails inside the scanned library are refused, even from a cache opened for another one.
+
+## Deferred from M2 QA
+- T4.x: sweep stale `photos-db-*` copies left in the cache dir by a killed read (M2 QA 1).
+- T4.4/T5: if Photos has another library open, apply makes albums with every id not found: warn, keep the batch undoable (M2 QA 2).
+- T4.1: attach `Sips` to the Photos thumbnail cache, since a HEIC original wins over a JPEG derivative (M2 QA 5).
+- Nice-to-fix: symlinked `database/` followed read-only (3), fixture test passes real `$HOME/Pictures` path (4), 330 s kill vs 300 s script timeout (6), empty "Photos schema" placeholder and a "library unchanged" manual step (7).
