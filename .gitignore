@@ -1,0 +1,10 @@
+target/
+node_modules/
+.bursthunter-data/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+.env
+.DS_Store
+_bursthunter_review/
+public/build/
