@@ -42,9 +42,12 @@ else fail "rustc missing. Install via https://rustup.rs"; fi
 
 # --- Laravel CLI (the new one that supports --rust)
 find_laravel_rust_cli() {
-  for p in $(which -a laravel 2>/dev/null); do
+  # The official install dir is checked first: it may not be on PATH, or another
+  # `laravel` (Herd, PHP installer) may shadow it. Quoted reads keep paths with spaces whole.
+  while IFS= read -r p; do
+    [ -x "$p" ] || continue
     if "$p" new --help 2>/dev/null | grep -q -- "--rust"; then echo "$p"; return 0; fi
-  done
+  done < <(printf '%s\n' "$HOME/.laravel/bin/laravel"; which -a laravel 2>/dev/null)
   return 1
 }
 CLI="$(find_laravel_rust_cli || true)"

@@ -15,7 +15,7 @@ Repo layout target:
 ---
 
 ## M0: Preflight and scaffold
-- [ ] **T0.1** Run `scripts/preflight.sh`. Install anything missing that the script says can be auto-installed. Record tool versions in `DECISIONS.md`. Owner: `scaffolder`. Verify: preflight exits 0.
+- [x] **T0.1** Run `scripts/preflight.sh`. Install anything missing that the script says can be auto-installed. Record tool versions in `DECISIONS.md`. Owner: `scaffolder`. Verify: preflight exits 0.
 - [ ] **T0.2** `git init` at repo root (if not a repo), add `.gitignore` (target/, node_modules/, .bursthunter-data/, *.sqlite, fixtures output). First commit. Owner: `scaffolder`. Verify: `git log` shows commit.
 - [ ] **T0.3** Create the app: `laravel new app --rust` (non-interactive flags if the CLI offers them). Read `app/CLAUDE.md`, `app/AGENTS.md`, and the skills it ships. Locate the framework's bundled Markdown docs for the installed version and write their path into `DECISIONS.md` under "Docs location". Owner: `scaffolder`. Verify: `app/Cargo.toml` exists; docs path recorded.
 - [ ] **T0.4** Switch the app to SQLite using the documented Cargo feature. DB file lives in `.bursthunter-data/bursthunter.sqlite` (gitignored). Owner: `scaffolder`. Verify: `laravel migrate` succeeds.
