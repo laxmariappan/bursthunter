@@ -148,6 +148,20 @@ pub fn scan(root: &Path) -> Result<ScanReport, ScanError> {
     Ok(report)
 }
 
+pub(crate) enum PhotoKind {
+    Image,
+    Heic,
+}
+
+/// What a file name says it holds; `None` if it is not a photo.
+pub(crate) fn photo_kind(path: &Path) -> Option<PhotoKind> {
+    match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "jpg" | "jpeg" | "png" | "webp" => Some(PhotoKind::Image),
+        "heic" | "heif" => Some(PhotoKind::Heic),
+        _ => None,
+    }
+}
+
 /// Whether a file or folder name is that of a Photos library package.
 pub(crate) fn is_photos_library(name: &OsStr) -> bool {
     name.to_string_lossy().to_lowercase().ends_with(".photoslibrary")
@@ -168,13 +182,9 @@ fn inspect(entry: &fs::DirEntry, rel_path: &Path) -> io::Result<Found> {
             Found::Directory(rel_path.to_path_buf())
         });
     }
-    let extension = rel_path
-        .extension()
-        .and_then(OsStr::to_str)
-        .map(str::to_ascii_lowercase);
-    let found: fn(FileEntry) -> Found = match extension.as_deref() {
-        Some("jpg" | "jpeg" | "png" | "webp") if kind.is_file() => Found::Photo,
-        Some("heic" | "heif") if kind.is_file() => Found::Heic,
+    let found: fn(FileEntry) -> Found = match photo_kind(rel_path) {
+        Some(PhotoKind::Image) if kind.is_file() => Found::Photo,
+        Some(PhotoKind::Heic) if kind.is_file() => Found::Heic,
         _ => return Ok(Found::Ignored),
     };
     let metadata = entry.metadata()?;

@@ -2,6 +2,7 @@
 //! ([`ContentHash`]). Both are written and serialised as lower-case hex and parse back from it.
 
 use std::fmt;
+use std::io::{self, Read, Write};
 use std::str::FromStr;
 
 use image::GrayImage;
@@ -53,6 +54,22 @@ pub struct ContentHash([u8; 32]);
 impl ContentHash {
     pub(crate) fn of(bytes: &[u8]) -> Self {
         Self(Sha256::digest(bytes).into())
+    }
+
+    /// Hashes everything `reader` yields, passing it on to `sink`.
+    pub(crate) fn copying(reader: &mut impl Read, sink: &mut impl Write) -> io::Result<Self> {
+        let mut digest = Sha256::new();
+        let mut buffer = vec![0; 64 * 1024];
+        loop {
+            let read = match reader.read(&mut buffer) {
+                Ok(0) => return Ok(Self(digest.finalize().into())),
+                Ok(read) => read,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error),
+            };
+            digest.update(&buffer[..read]);
+            sink.write_all(&buffer[..read])?;
+        }
     }
 }
 

@@ -344,7 +344,9 @@ dependencies = [
  "jiff 1.1.0",
  "kamadak-exif",
  "rayon",
+ "rustix",
  "serde",
+ "serde_json",
  "sha2",
  "thiserror",
 ]

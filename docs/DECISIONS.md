@@ -144,3 +144,11 @@ Set up in T0.4, following the bundled `database.md`:
 - `analyze::Options::thumbnails` makes them from the analysis decode. A thumbnail failure does not fail the analysis (`Progress::thumbnail_error`). `ThumbCache::thumbnail` makes missing ones, and refuses a photo whose bytes no longer match the hash.
 - HEIC: `cache.with_converter(Arc::new(convert::Sips::find()?))` converts to `<sha256>.converted.jpg` (keeps EXIF; may be served as the full view). `Analysis` keeps the original's hash, stamp and capture time. Without a converter: `AnalyzeError::Unsupported`. The caller must pass `ScanReport::heic` paths to analysis as well.
 - `sips` exits 0 for a missing input, so its output is always checked.
+
+## Apply and undo (T1.7)
+- `apply::apply(library, &[Reject])` takes each reject's stored `rel_path`, `stamp` and `content_hash`, so the app must persist the content hash. Files whose size, mtime or bytes differ stay put. `apply::undo(library, manifest_path)` takes the library root from the caller, never from the manifest.
+- Layout: `_bursthunter_review/<YYYYMMDD-HHMMSS[-n]>/<rel path>` and `manifest.json` (version 1: from, to, size, mtime_nanos, sha256; paths relative to the library). Written and synced before the first move, never rewritten; progress is read from the file system.
+- No-clobber moves: `renameat2(RENAME_NOREPLACE)` / `renameatx_np(RENAME_EXCL)` on folder handles opened without following symlinks. If unsupported, hard link then unlink; across devices or without links, copy into a new file, fsync, verify SHA-256, then unlink. Copies lose extended attributes (Finder tags). New dependency: `rustix`.
+- Undo moves nothing if anything is in the way. Not conflicts: the original path already holds the photo (interrupted copy; the review copy stays), or the user deleted a reject from the review folder (reported as `missing`). Undo removes no folders or manifests.
+- Refused: libraries or paths inside a `*.photoslibrary` or review folder, hidden or non-photo names, a top-level `manifest.json` folder.
+- Checked on real exFAT images (also mounted inside a library, to cross devices): `cargo test --test apply -- --ignored`.
