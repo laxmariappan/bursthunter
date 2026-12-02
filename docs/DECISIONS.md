@@ -54,6 +54,13 @@ Set up in T0.4, following the bundled `database.md`:
 - Fresh clone, no hand editing: in `app/`, run `npm ci && npm run build`, `laravel key:generate` (creates `.env` from `.env.example`), then `laravel migrate`.
 - Run the app and its commands from `app/`: `.env` and the relative paths depend on it.
 
+## Loopback binding (T0.5)
+- App server (dev and release): `app/src/config/server.rs` sets the host to `127.0.0.1` in code, so `SERVER_HOST` and Laravel Cloud's `::` default are ignored (`tests/server.rs`). The framework already defaults to `127.0.0.1:8000`; `SERVER_PORT` still changes the port. Only an explicit `serve --host=...` flag can override the address: never pass it.
+- Vite dev server: `server.host` in `app/vite.config.ts` is `127.0.0.1` (was `localhost`).
+- Reverb is not enabled. If it ever is, it defaults to `0.0.0.0`: bind it to `127.0.0.1` the same way.
+- Node: `scripts/node-env.sh` prepends an already-installed Node that satisfies `package.json` engines (here v24.22.2 from Herd's nvm) to PATH for that process only. `verify.sh` and `smoke.sh` source it. Dev server, from `app/`: `../scripts/node-env.sh ~/.laravel/bin/laravel dev`.
+- Result (2026-12-02): `laravel dev` gave `GET http://127.0.0.1:8000` status 200. Its only listeners were `127.0.0.1:8000` (app) and `127.0.0.1:5173` (Vite). The `cargo build --release` binary also gave 200, listening only on `127.0.0.1:8000`. All processes were stopped.
+
 ## Local only (PRD principle 2)
 - Removed the fonts.bunny.net stylesheet from `resources/views/app.html`; the CSS falls back to system fonts.
 - Removed the OTLP/Sentry examples and cloud service keys from `.env.example`; mail and SMS use `log`.
