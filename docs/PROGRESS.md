@@ -42,3 +42,4 @@ Append-only. Format: `YYYY-MM-DD HH:MM T#.# done|failed|blocked: one line`
 2026-12-02 21:48 T5.4 done: polish: logo, skeletons, empty states, dark mode, mobile, screenshots; fixed SQLite lock (flaky tests, 500 on contended decision)
 2026-12-02 22:10 M5 done: QA must-fix (stale page could drive Apply) and 4 UI findings fixed; 307 tests pass
 2026-12-02 22:16 T6.1 done: smoke.sh end to end exits 0: add, scan, review matches expected.json, apply, undo byte-identical
+2026-12-02 22:25 T6.2 done: release: 44.8 MiB binary, first 200 in ~31 ms; needs public/ and resources/views/ beside it; non-loopback --host refused

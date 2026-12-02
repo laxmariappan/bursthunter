@@ -407,7 +407,9 @@ fn only_a_server_starts_a_worker_and_it_can_be_switched_off() {
 
     assert!(wanted("", Env::default()));
     assert!(wanted("serve --port=9000", Env::default()));
-    for line in ["queue:work", "migrate", "serve --help"] {
+    assert!(wanted("--port 9000", Env::default()));
+    assert!(wanted("-v serve", Env::default()));
+    for line in ["queue:work", "migrate", "serve --help", "-v migrate"] {
         assert!(!wanted(line, Env::default()), "{line}");
     }
     assert!(!wanted("", Env::from_iter([(worker::SWITCH, "false")])));

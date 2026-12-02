@@ -2,6 +2,7 @@
 
 pub mod actions;
 mod app;
+pub mod command_line;
 pub mod config;
 mod console;
 pub mod events;

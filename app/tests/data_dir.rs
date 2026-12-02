@@ -211,6 +211,8 @@ fn only_the_server_and_the_worker_migrate_first() {
         "",
         "serve",
         "serve --port=9000",
+        "--port 9000",
+        "-v --port=9000",
         "--no-ansi",
         "queue:work --stop-when-empty",
     ] {

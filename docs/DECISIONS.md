@@ -54,7 +54,7 @@ Set up in T0.4, following the bundled `database.md`:
 - Run the app and its commands from `app/`: `.env` and the relative paths depend on it.
 
 ## Loopback binding (T0.5)
-- App server (dev and release): `app/src/config/server.rs` sets the host to `127.0.0.1` in code, so `SERVER_HOST` and Laravel Cloud's `::` default are ignored (`tests/server.rs`). The framework already defaults to `127.0.0.1:8000`; `SERVER_PORT` still changes the port. Only an explicit `serve --host=...` flag can override the address: never pass it.
+- App server (dev and release): `app/src/config/server.rs` sets the host to `127.0.0.1` in code, so `SERVER_HOST` and Laravel Cloud's `::` default are ignored (`tests/server.rs`). The framework already defaults to `127.0.0.1:8000`; `SERVER_PORT` still changes the port. The framework's `serve --host` would still override it, so `main` refuses any non-loopback `--host` (see "Release build (T6.2)").
 - Vite dev server: `server.host` in `app/vite.config.ts` is `127.0.0.1` (was `localhost`).
 - Reverb is not enabled. If it ever is, it defaults to `0.0.0.0`: bind it to `127.0.0.1` the same way.
 - Node: `scripts/node-env.sh` prepends an already-installed Node that satisfies `package.json` engines (here v24.22.2 from Herd's nvm) to PATH for that process only. `verify.sh` and `smoke.sh` source it. Dev server, from `app/`: `../scripts/node-env.sh ~/.laravel/bin/laravel dev`.
@@ -153,7 +153,36 @@ Models in `app/src/models/` (`Library`, `Photo`, `Group`, `Batch`, each with a f
 - The app calls `photos_source::sweep` when it boots (M2 QA 1).
 - Tests use `app/storage/app/.bursthunter-data` (`src/testing.rs`).
 - Checked with the release binary and a temporary `HOME`: fresh start migrated, `GET /` 200, only `127.0.0.1` listened.
-- Open for T6.2: a release run starts from `app/` (`public/`, `resources/views/`).
+- A release run starts from `app/` (`public/`, `resources/views/`): see "Release build (T6.2)".
+
+## Release build (T6.2)
+From a fresh clone, no `.env` and no other setup (Node as in `package.json` engines; here through `scripts/node-env.sh`):
+
+```shell
+cd app
+npm ci && npm run build
+cargo run --release                      # http://127.0.0.1:8000
+cargo run --release -- --port 9000       # another port (or SERVER_PORT=9000)
+```
+
+**What "one binary" means here:** one executable, `app/target/release/app`, holds all Rust code, the engine, SQLite and the migrations; it links only macOS system libraries. It is **not** self-contained: it reads `public/` (with `public/build/`) and `resources/views/` from disk. This is what the bundled docs say for an application (`deployment.md` "What goes on the server", `views.md` "Reloading and deploying views"). `laravel::embed!` is documented only for packages (namespaced views, assets under `/vendor/`), and the `vite()` helper reads its manifest from `public/`, so nothing was embedded.
+- To run it elsewhere: copy `app`, `public/` and `resources/views/` into one folder and start it there, or set `APP_BASE_PATH` to that folder. Both checked: `/` and all built assets 200. `storage/` was not needed for that.
+- Started anywhere else without `APP_BASE_PATH`, it starts but `/` is 500 (log: ``the view `app` doesn't exist``).
+- Do not leave `app/public/hot` (Vite dev server) behind: the page would load its assets from there.
+
+| Measured 2026-12-02, Apple M5, 32 GB, on battery | |
+|---|---|
+| Binary size | 47,013,456 bytes (44.8 MiB), not stripped by any extra profile setting |
+| `public/` + `resources/views/` | about 440 KB |
+| Start to first `GET /` 200, new data directory (key and migrations) | median 31 ms (28-34, n=7) |
+| Same, existing data directory | median 16 ms (15-18, n=7) |
+| First launch of a newly copied binary | 464 ms (one sample; probably macOS checking a new executable) |
+| Fresh clone: `npm ci && npm run build` / `cargo run --release` to first 200 | 4 s / 86 s (npm and Cargo download caches warm) |
+
+- Checked on a fresh clone with a temporary `HOME` and `cargo run --release -- --port <free>`: data directory 0700 and `app.key` 0600 created, migrated, `GET /` and assets 200, only `127.0.0.1` listened, worker started and a fixture scan finished (25 of 25), `/_laravel/reload` 404 (debug off), foreign `Host` 400, cookies without `Secure` (they work over plain HTTP), server and worker gone after SIGTERM.
+- `APP_DEBUG` is off in release builds ("Deferred from M0 QA"): they read no `.env` (test `a_release_build_sets_itself_up_on_a_fresh_machine`). `.env.example` keeps `true` for development.
+- **`--host`:** `main` refuses, before anything else, any `--host` that is not a loopback IP address or `localhost` (`app/src/command_line.rs`), in debug and release builds: a LAN client could otherwise send `Host: 127.0.0.1`. Tests in `app/tests/server.rs`; none binds a non-loopback address.
+- Fixed: `app --port 9000` (no command) was read as a command named `9000`, so a release build neither migrated nor started a worker. `command_line::command` now follows the framework: no command, or an option first, means `serve`.
 
 ## Scan jobs (T4.1)
 Jobs `ScanLibrary` and `RegroupLibrary` (`app/src/jobs/libraries.rs`); logic in `app/src/actions/{scanning,grouping}.rs`. Routes call `start_scan` / `start_regroup`, which return false if the library is already queued or being worked on.

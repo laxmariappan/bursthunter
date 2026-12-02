@@ -10,6 +10,7 @@ use std::process::{Command, Stdio};
 
 use laravel::config::Env;
 
+use crate::command_line;
 use crate::config::data::{DataDir, DataDirError};
 
 /// Used where the environment says nothing.
@@ -44,11 +45,7 @@ pub fn process_environment() -> Env {
 
 /// Whether the command line asks for the server or a queue worker, which need an up-to-date database.
 pub fn needs_migration(arguments: &[OsString]) -> bool {
-    let asks_about = |argument: &OsString| ["-h", "--help", "-V", "--version"].iter().any(|flag| argument == flag);
-    let command = arguments
-        .iter()
-        .find(|argument| !argument.as_encoded_bytes().starts_with(b"-"));
-    !arguments.iter().any(asks_about) && command.is_none_or(|command| command == "serve" || command == "queue:work")
+    command_line::command(arguments).is_some_and(|command| command == "serve" || command == "queue:work")
 }
 
 /// Runs this binary's own `migrate` command. The server and a worker may start together, and `migrate` takes no
