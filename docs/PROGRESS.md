@@ -7,3 +7,4 @@ Append-only. Format: `YYYY-MM-DD HH:MM T#.# done|failed|blocked: one line`
 2026-12-02 15:04 T0.3 done: Laravel Rust 0.1.4 app created in app/; docs path recorded
 2026-12-02 15:11 T0.4 done: app on SQLite (.bursthunter-data/bursthunter.sqlite); redis/sqs/postgres dropped; verify OK
 2026-12-02 15:15 T0.5 done: GET http://127.0.0.1:8000 -> 200; app + Vite listen on 127.0.0.1 only; verify now runs types:check
+2026-12-02 15:18 T0.6 done: engine crate bursthunter-engine added as path dependency; cargo build OK

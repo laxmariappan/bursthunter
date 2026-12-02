@@ -61,6 +61,9 @@ Set up in T0.4, following the bundled `database.md`:
 - Node: `scripts/node-env.sh` prepends an already-installed Node that satisfies `package.json` engines (here v24.22.2 from Herd's nvm) to PATH for that process only. `verify.sh` and `smoke.sh` source it. Dev server, from `app/`: `../scripts/node-env.sh ~/.laravel/bin/laravel dev`.
 - Result (2026-12-02): `laravel dev` gave `GET http://127.0.0.1:8000` status 200. Its only listeners were `127.0.0.1:8000` (app) and `127.0.0.1:5173` (Vite). The `cargo build --release` binary also gave 200, listening only on `127.0.0.1:8000`. All processes were stopped.
 
+## Engine crate (T0.6)
+`engine/` (`bursthunter-engine`) is a standalone, framework-free library; the app is not a workspace, so it is a path dependency (`../engine`) with its own `Cargo.lock` and `target/`. Non-test builds deny `clippy::unwrap_used` and `clippy::expect_used` (attribute in `lib.rs`).
+
 ## Local only (PRD principle 2)
 - Removed the fonts.bunny.net stylesheet from `resources/views/app.html`; the CSS falls back to system fonts.
 - Removed the OTLP/Sentry examples and cloud service keys from `.env.example`; mail and SMS use `log`.

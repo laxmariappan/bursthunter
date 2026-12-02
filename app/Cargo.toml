@@ -10,6 +10,7 @@ publish = false
 name = "app"
 
 [dependencies]
+bursthunter-engine = { path = "../engine" }
 laravel-rust = { version = "0.1", features = ["database-sqlite"] }
 mimalloc = "0.1"
 serde = { version = "1", features = ["derive"] }
