@@ -1,5 +1,16 @@
 # Progress log
 
+## Final summary (2026-12-02)
+- Board finished: 34 of 34 tasks done, 0 blocked.
+- `scripts/verify.sh` OK (310 tests passed, 0 failed, 3 ignored); `scripts/smoke.sh` OK.
+- Folder libraries work end to end: scan, review, apply, undo (byte-identical on generated fixtures).
+- Apple Photos is built but UNVERIFIED on a real library (P2-P7): see `docs/BLOCKERS.md`.
+- Run, from `app/`: `npm ci && npm run build`, then `cargo run --release`; open http://127.0.0.1:8000.
+- Release binary is about 45 MB and needs `app/public/` and `app/resources/views/` beside it.
+- By hand: `docs/MANUAL_TESTS.md` (Full Disk Access, Automation) on a small test library.
+- Before pushing: review personal and machine details in `docs/`, and `.claude/settings.json` allow rules.
+- Known issue: possible stray empty claim note on exFAT after a kill (DECISIONS). Details: `docs/QA_REPORT.md`.
+
 Append-only. Format: `YYYY-MM-DD HH:MM T#.# done|failed|blocked: one line`
 
 2026-12-02 14:59 T0.1 done: preflight exits 0; rustc 1.100.1, Laravel CLI 0.3.0 at ~/.laravel/bin (shell profiles untouched)
@@ -44,3 +55,4 @@ Append-only. Format: `YYYY-MM-DD HH:MM T#.# done|failed|blocked: one line`
 2026-12-02 22:16 T6.1 done: smoke.sh end to end exits 0: add, scan, review matches expected.json, apply, undo byte-identical
 2026-12-02 22:25 T6.2 done: release: 44.8 MiB binary, first 200 in ~31 ms; needs public/ and resources/views/ beside it; non-loopback --host refused
 2026-12-02 22:31 T6.3 done: README quick start tested on a fresh clone; docs/DEMO.md 60-second script
+2026-12-02 22:57 T6.4 done: final QA: all PRD items pass except real Apple Photos (P2-P7, in BLOCKERS); verify and smoke OK

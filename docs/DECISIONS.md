@@ -372,3 +372,6 @@ Columns read from that table (all required):
 - T4.4/T5: when `ApplyReport::nothing_found()`, warn that Photos probably has another library open, offer `remove_empty`, and keep the batch undoable (M2 QA 2). A partly unfound apply needs the warning too.
 - Done in T4.1: `Sips` is attached to the thumbnail cache (M2 QA 5).
 - Fixed in the engine after the review: 1, 3, 4, 6, 7 and the engine side of 2.
+
+## Known issue (after T6.4)
+- On drives without safe renames (exFAT), a kill after a move but before its claim note is removed can leave an empty claim note that a retried undo does not delete. No photo data is lost. Not fixed.

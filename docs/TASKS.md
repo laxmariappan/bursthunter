@@ -60,4 +60,4 @@ Repo layout target:
 - [x] **T6.1** `scripts/smoke.sh`: start app on fixtures, run full flow via HTTP (add → scan → poll → review JSON → apply → check files → undo → checksums). Owner: `qa`. Verify: smoke exits 0.
 - [x] **T6.2** Release build: frontend build + `cargo run --release` produces one binary; document size and startup time. Owner: `scaffolder`. Verify: binary runs, `/` returns 200.
 - [x] **T6.3** `README.md` (3-command quick start, screenshots placeholder, safety promises) and `docs/DEMO.md` (60-second showcase script). Owner: `scaffolder`. Verify: files exist.
-- [ ] **T6.4** Final QA review against every PRD acceptance criterion; write `docs/QA_REPORT.md` with pass/fail per ID. Owner: `qa`. Verify: report exists, all MUSTs pass or are in BLOCKERS.
+- [x] **T6.4** Final QA review against every PRD acceptance criterion; write `docs/QA_REPORT.md` with pass/fail per ID. Owner: `qa`. Verify: report exists, all MUSTs pass or are in BLOCKERS.

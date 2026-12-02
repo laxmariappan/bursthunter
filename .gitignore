@@ -36,3 +36,6 @@ local.settings.*
 *.keystore
 *.jks
 auth.json
+
+# Personal Claude Code settings
+.claude/settings.local.json

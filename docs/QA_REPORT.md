@@ -1,5 +1,122 @@
 # QA report
 
+## Final review (T6.4, 2026-12-02, HEAD 2f570ea plus `engine/tests/qa_final.rs`)
+
+Verdict: **FAIL on one paperwork item, no product must-fix**. Every folder-source MUST passes. Real Apple Photos behaviour is unverified, and `docs/BLOCKERS.md` only covers part of it (entry T2.1: the schema). T6.4 requires every MUST to pass or be listed there (final fix 1).
+
+### Summary
+
+| ID | Result | Evidence |
+|---|---|---|
+| F1 add library | PASS | `a_folder_is_added_under_its_canonical_path`, `paths_that_are_not_usable_folders_are_refused`; recents ordered newest first (`handlers/home.rs`); live add in the demo run |
+| F2 scan | PASS | `skips_hidden_entries_review_folders_and_photos_libraries`, `a_folder_rescan_analyses_only_new_and_changed_files`, `scanning_again_changes_nothing_and_keeps_decisions`; smoke: 25 of 25 |
+| F3 capture time | PASS | `exif_time_with_offset_and_subseconds_beats_mtime`, `without_exif_the_mtime_is_used` |
+| F4 fingerprint | PASS | `perceptual_hashes_separate_scenes_at_the_prd_thresholds` |
+| F5 quality score | PASS | `blurred_scores_lower_than_sharp_for_every_sigma`, `clipping_means_below_5_or_above_250`; small photos are scaled up to 512px (recorded) |
+| F6 grouping | PASS | `fixtures_are_grouped_and_picked_exactly_as_expected`; recorded departures: first-shot comparison, duplicates also need the same shape and signature |
+| F7 auto-pick | PASS | smoke: best kept, others rejected, keeper has the highest score; near-equal scores favour the larger picture (recorded) |
+| F8 review UI | PASS | live: keys `1 3 Enter k x`, Caps Lock, lightbox and `Esc`; screen equals database. `←` `→` driven too. Score and sharpness: M5 reading. No component tests |
+| F9 apply | PASS | smoke: exactly 15 rejects moved, manifest from, to, size, SHA-256; live "Moved 15 photos" |
+| F10 undo | PASS | smoke and live byte-identical; `undo_refuses_when_something_is_in_the_way` |
+| F11 thumbnails | PASS | `the_longest_edge_becomes_400_and_the_shape_is_kept`, `the_cache_may_not_be_inside_the_library` |
+| F12 safe serving | PASS | `tests/images.rs`; live release traversal probes 404; `nosniff` and `cross-origin-resource-policy: same-origin` (`photo_files.rs`) |
+| P1 add Photos library | PASS | live: "Apple Photos" next to "Folder", default path prefilled from `HOME`; `a_photos_library_is_added_without_touching_it` (fake) |
+| P2 read-only access | UNVERIFIED (real) | passes on fakes: `reads_a_library_in_use_without_changing_it_and_removes_the_copy`, `a_whole_photos_scan_with_thumbnails_leaves_the_library_untouched`; real schema never read |
+| P3 originals | UNVERIFIED (real) | passes on fakes: `the_largest_picture_among_the_derivatives_stands_in`; iCloud-optimised library never seen |
+| P4 permissions | UNVERIFIED (real) | passes simulated: `a_refused_copy_is_a_permission_error`; M5 browser: help screen and Retry |
+| P5 apply = album | UNVERIFIED (real) | passes on fake runner: `apply_fills_two_albums_and_undo_removes_them`, `a_refused_automation_prompt_is_explained`; album scripts never run against Photos |
+| P6 undo = remove albums | UNVERIFIED (real) | passes on fake runner: `no_script_can_delete_a_media_item`, `undo_removes_by_id_and_says_what_happened_to_each` |
+| P7 re-scan | UNVERIFIED (real) | passes on fakes: `a_photos_rescan_analyses_only_what_changed` |
+| S1 HEIC | PASS | `sips_converts_a_real_heic_keeping_capture_time_and_orientation`, `without_a_converter_heic_is_unsupported`, `a_heic_photo_is_shown_as_its_jpeg_copy` |
+| S2 live progress | PASS | polling, recorded; `the_status_endpoint_shows_progress_while_a_scan_runs` |
+| S3 settings, regroup | PASS | `new_settings_regroup_the_library`, `regrouping_uses_the_new_settings_without_the_files` |
+| S4 stats | PASS | `home_lists_libraries_with_their_stats`; smoke Home stats |
+| §4.1 never delete or modify originals | PASS | smoke and live checksums; removals in product code are move internals (verified copy first) and own temp, cache and database-copy files |
+| §4.2 local only | PASS | live release and smoke `lsof`: only `127.0.0.1`; foreign `Host` 400; cross-site POST 419; non-loopback `--host` refused (`tests/server.rs`); no browser request left loopback |
+| §4.3 no paid APIs or AI | PASS | none in app or engine code; `reqwest` comes in with the framework and no app code calls it |
+| §4.4 fast, UI never blocks | PASS | scan, apply, undo are queue jobs; progress polled; benchmark in DECISIONS (not re-run) |
+| §4.5 showcase Laravel Rust | PASS | routing, models, migrations, queues, Inertia used; broadcasting not practical here (recorded) |
+| §7 `scripts/verify.sh` | PASS | exit 0: 310 passed, 0 failed, 3 ignored (tail below) |
+| §7 engine tests on fixtures | PASS | grouping exact, blurred lower, `near_duplicates_are_found_at_any_distance_in_time`, `different_content_is_never_grouped` |
+| §7 end-to-end smoke | PASS | `scripts/smoke.sh` exit 0, headless Chrome included |
+| §7 release run, README in 3 commands | PASS | fresh clone: `npm ci && npm run build` 3 s, `cargo build --release` 81 s, `cargo run --release -- --port <free>` serves 200. One executable that needs `public/` and `resources/views/` beside it (README says so) |
+| §7 `docs/DEMO.md` | PASS | every on-screen step driven in headless Chrome on the release binary; the 60 s timing was not measured |
+
+### Earlier must-fixes and follow-ups
+
+| Finding | Now | How checked |
+|---|---|---|
+| M1 must 1: interrupted undo | CLOSED | unit tests in `engine/src/apply/tests.rs`; real kill on exFAT: `qa_final` hit the empty reservation twice, undo recovered all bytes (but see final fix 2) |
+| M3-M4 must 1: removed batch folder blocks undo | CLOSED | `tests/qa_m4.rs` (no longer ignored) and `a_batch_whose_folder_the_user_threw_away_can_be_forgotten` |
+| M5 must 1: stale page drives Apply | CLOSED | live repros: (a) Back shows 15; with that reload blocked, confirming "4 photos" is refused, nothing moved; (b) second tab: refused, with the reason; (c) Back to Review equals database; (d) lost reply: "could not be confirmed", Apply disabled until a reload succeeds |
+| M0 1-8 | CLOSED | `tests/hosts.rs`; demo API, channel and auth code gone; release reads no `.env`; preflight Node range; ignore rules; unwrap deny in both app roots |
+| M1 2-5 | CLOSED | `the_batch_is_announced_before_anything_moves`, `a_subject_that_moved_in_front_of_the_same_backdrop_is_not_a_duplicate`, `a_copy_keeps_the_creation_date`, `undo_refuses_a_batch_folder_named_like_a_photos_library` |
+| M2 1-7 | CLOSED | `tests/qa_m2.rs` (no longer ignored), `starting_removes_abandoned_copies_of_the_photos_database`, `another_open_library_leaves_no_albums_and_marks_nothing`; rest by reading |
+| M3-M4 2-5 | CLOSED | `qa_m4`, `a_group_whose_keepers_photos_does_not_know_is_not_put_up_for_review`; queued apply no longer "stalled" (reading, `scanning.rs`); local `app/.env` has no `DATABASE_URL` |
+| M5 2-5 | CLOSED | `forgetting_a_batch_does_not_bring_back_the_news_of_an_older_one`; live: message survives the next key, Caps Lock works; footer text and `Enter` on `<summary>` by reading |
+| T6.1 note: `serve --host` | CLOSED | `the_binary_refuses_such_a_host_before_doing_anything` |
+
+`engine/tests/qa_m1.rs`, cited in the M1 section, is not in the repository; its cases are covered by the tests above.
+
+### Changes since the M5 review
+
+- Apply fingerprint: compared under the write lock when queued and again in the job; the review page reads it before the groups. No gap found.
+- `command_line`: `--port` without a command starts server, worker and migration (live, release). `--host` refusal checked by tests only.
+- Release build and README: claims checked match behaviour. `app/README.md` development setup (`key:generate`, `migrate`, serve) works on a fresh clone.
+
+### Safety rules
+
+No product path deletes a user photo or writes inside a `.photoslibrary`; listeners are loopback only; traversal blocked; `unwrap()`/`expect()` denied outside tests and clippy is clean.
+
+### Public repository audit (full history, 43 commits, and tracked files)
+
+- No keys, tokens, application keys, private keys or `.env` files (only `app/.env.example`, empty key); no database, log or photo file ever committed.
+- No home path with a real user name (only `/Users/you` and test placeholders). No WordPress or third-party product integration.
+- Authors use a GitHub noreply address. The author's first name, a one-line family description (`docs/PRD.md`, users) and machine details (`docs/DECISIONS.md`) are published on purpose or by choice: owner to confirm.
+- `.claude/settings.json` is public and pre-approves broad commands (`osascript`, `cp`, `mv`, `node`, `kill`) for anyone who runs the harness in this repository.
+
+### Final fix list
+
+1. **Must (docs only).** Add a `docs/BLOCKERS.md` entry for real Apple Photos behaviour (P2-P7), pointing to `docs/MANUAL_TESTS.md` steps 1-26.
+2. Nice. `engine/tests/apply.rs`, `an_undo_killed_on_exfat_can_be_run_again` (ignored) is flaky: failed 2 of 7 runs (`a.jpg: a partial file of 0 bytes`) when the kill lands in the documented empty-reservation window, and then never checks recovery. Allow an empty file with its claim note.
+3. Nice. `START_HERE.md` says the settings block "writing to ~/Pictures"; only the Edit and Write tools are denied there, not shell commands.
+4. Nice. `.gitignore` does not list `.claude/settings.local.json` (ignored on this Mac only by a global rule).
+5. Nice. `docs/MANUAL_TESTS.md`: the iCloud-optimised (P3) and re-scan (P7) checks sit only in the optional step 26.
+
+### Limits
+
+- No real Photos library, Full Disk Access prompt or album script. No non-loopback bind and no `SERVER_HOST` override was attempted.
+- Live runs: temporary data folder and `DATABASE_URL`, automation off, generated fixtures, free ports; own processes and disk images gone afterwards; a server already on `127.0.0.1:8010` was left alone. Browser and server driver scripts were temporary.
+- Release `lsof` showed only `127.0.0.1`, which settles the M0 live-socket blocker. The M3-M4 host-override blocker stays open.
+- Linux untested.
+
+### `scripts/verify.sh`, final 20 lines (exit 0)
+
+```text
+
+== app: types
+
+== app: frontend build
+transforming...
+✓ 590 modules transformed.
+rendering chunks...
+computing gzip size...
+public/build/manifest.json                        1.52 kB │ gzip:   0.35 kB
+public/build/assets/app-DS2kFqq4.css             28.01 kB │ gzip:   5.95 kB
+public/build/assets/Error-BvIA2D3A.js             0.60 kB │ gzip:   0.34 kB
+public/build/assets/styles-CZvnXOUX.js            1.78 kB │ gzip:   0.84 kB
+public/build/assets/Home-7RXuoqTx.js              9.88 kB │ gzip:   3.12 kB
+public/build/assets/Review--Wh44Cg7.js           16.43 kB │ gzip:   5.86 kB
+public/build/assets/usePendingPage-D9mpBvKv.js   19.41 kB │ gzip:   6.27 kB
+public/build/assets/app-CAsj8w1a.js             346.16 kB │ gzip: 108.34 kB
+
+✓ built in 1.75s
+
+verify OK
+```
+
+The sections below are the earlier milestone reviews, as written at the time. For what is closed since, see the final review above.
+
 ## M0: preflight and scaffold (reviewed 2026-12-02, HEAD 194cde4)
 
 Verdict: **PASS**, with follow-up fixes below. Live socket binding was not re-verified by this review (see Limits).

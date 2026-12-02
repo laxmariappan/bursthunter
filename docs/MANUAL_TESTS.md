@@ -93,6 +93,8 @@ S=engine/src/photos_albums/scripts
     **Expected:** both albums are gone; your own albums and the library's photo count are unchanged.
     Apply once more, delete both albums by hand in Photos, then Undo.
     **Expected:** the albums are reported as not found, Home offers **Forget this batch**, and after confirming it the photos are up for review again.
+25a. Re-scan: edit one photo in Photos (for example crop it), then press **Scan again**.
+    **Expected:** the scan finishes, only the edited or new photos are analysed again, and your decisions on unchanged groups stay.
 
 ## Main library, optional
 26. With a backup, repeat steps 1-5 and 22 (then 24-25) on your main library.

@@ -777,7 +777,8 @@ const CHILD_LIBRARY: &str = "BH_TEST_UNDO_LIBRARY";
 const CHILD_MANIFEST: &str = "BH_TEST_UNDO_MANIFEST";
 
 /// Kills a process in the middle of an undo, then undoes again: with exFAT as the library, and with it mounted
-/// inside the library, where moving back means copying.
+/// inside the library, where moving back means copying. The kill may leave an original path empty, but only
+/// together with the claim note for that name, and the second undo must bring the photo back whole.
 #[cfg(target_os = "macos")]
 #[test]
 #[ignore = "mounts disk images and kills a child process; run with --ignored"]
@@ -789,6 +790,11 @@ fn an_undo_killed_on_exfat_can_be_run_again() {
     for card_is_the_library in [true, false] {
         killed_undo(card_is_the_library);
     }
+}
+
+#[cfg(target_os = "macos")]
+fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
 #[cfg(target_os = "macos")]
@@ -808,10 +814,7 @@ fn killed_undo(card_is_the_library: bool) {
             // `apply` only needs size, mtime and bytes: these are not decodable pictures.
             let path = card.join(name);
             fs::write(&path, content(name)).unwrap();
-            let digest: String = Sha256::digest(content(name))
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect();
+            let digest = sha256_hex(&content(name));
             let rel_path = PathBuf::from(in_library(name));
             let found = scan(root).unwrap().files;
             Reject {
@@ -846,11 +849,15 @@ fn killed_undo(card_is_the_library: bool) {
     }
 
     for name in names {
-        if let Ok(found) = fs::read(card.join(name)) {
+        if let Ok(found) = fs::read(card.join(name))
+            && found != content(name)
+        {
+            assert!(found.is_empty(), "{name}: a partial file of {} bytes", found.len());
+            // The note is named after the file it claims.
+            let claim = format!(".bursthunter-claim-{}", &sha256_hex(name.as_bytes())[..16]);
             assert!(
-                found == content(name),
-                "{name}: a partial file of {} bytes",
-                found.len()
+                card.join(claim).is_file(),
+                "{name}: an empty file without its claim note"
             );
         }
     }

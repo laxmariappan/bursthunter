@@ -17,7 +17,8 @@ git init && git add -A && git commit -m "Agent harness + PRD"
 - **Or terminal:** run `claude` inside the folder.
 
 The `.claude/settings.json` here pre-approves safe commands (cargo, npm, git, laravel…)
-and blocks dangerous ones (sudo, force-push, writing to ~/Pictures).
+and blocks some dangerous ones (sudo, force-push, and the Edit/Write tools on ~/Pictures; this does not
+cover shell commands).
 
 ## 3. Paste this as your first message
 ```
