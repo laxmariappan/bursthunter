@@ -1,5 +1,6 @@
 import { router } from '@inertiajs/react';
 import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { isPageVisit } from '@/components/usePendingPage';
 import type { ReviewGroup, ReviewPhoto, ReviewProps } from '@/types';
 
 type Choice = 'keep' | 'reject';
@@ -33,11 +34,6 @@ function only(group: ReviewGroup, keeper: number): Change {
         data: { action: 'reject_others', keeper_id: keeper },
         choices: new Map(group.photos.map((photo) => [photo.id, photo.id === keeper ? 'keep' : 'reject'])),
     };
-}
-
-/** A page visit, which a decision sent meanwhile would cancel. Reloads in the background are not one. */
-function isPageVisit(visit: { method: string; async: boolean; prefetch: boolean }): boolean {
-    return visit.method === 'get' && !visit.async && !visit.prefetch;
 }
 
 /**
@@ -115,6 +111,7 @@ export function useDecisions(groups: ReviewGroup[]) {
         send();
     });
 
+    // A decision sent during a page visit would cancel it.
     useEffect(() => {
         const stopStart = router.on('start', (event) => {
             if (isPageVisit(event.detail.visit)) visiting.current = true;

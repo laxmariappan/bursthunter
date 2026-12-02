@@ -295,6 +295,10 @@ async fn undo_refuses_when_something_is_in_the_way(app: Application) -> laravel:
     let batch = only_batch(&library).await?;
     assert_eq!(batch.status, BatchStatus::Applied);
     assert_eq!(batch.error_kind, Some(BatchError::Conflicts));
+    assert_eq!(
+        batch.error.as_deref(),
+        Some("Nothing was restored: 1 file is in the way. Move it aside, then undo again.")
+    );
     assert_eq!(problem_paths(&batch.problems.0), std::slice::from_ref(taken));
     assert_eq!(moved(&library).await?, rejects);
     library.refresh().await?;

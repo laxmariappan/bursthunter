@@ -222,7 +222,7 @@ async fn albums_are_recorded_on_the_batch_one_at_a_time(_app: Application) -> la
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_on_a_database_file)]
 async fn sqlite_is_set_up_for_a_web_server_and_a_worker(_app: Application) -> laravel::Result<()> {
     let journal = db::query!("PRAGMA journal_mode").scalar::<String>().await?;
     let busy = db::query!("PRAGMA busy_timeout").scalar::<i64>().await?;

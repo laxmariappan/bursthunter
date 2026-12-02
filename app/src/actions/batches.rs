@@ -24,7 +24,7 @@ use laravel::{db, task};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::actions::scanning::{self, LibraryLock};
-use crate::actions::{grouping, libraries};
+use crate::actions::{grouping, libraries, take_write_lock};
 use crate::jobs::{ApplyBatch, UndoBatch};
 use crate::models::{Batch, BatchError, BatchStatus, Decision, Library, LibraryKind, LibraryStatus, Photo, Problem};
 use crate::services::photos_automation::{PhotosAutomation, Runner};
@@ -181,6 +181,7 @@ pub async fn forget(batch: &Batch) -> laravel::Result<Result<(), Refusal>> {
         return Ok(Err(Refusal::NotLost));
     }
     db::transaction_with_attempts(SAVE_ATTEMPTS, async |_tx| {
+        take_write_lock().await?;
         let moved = batch.photos().get().await?;
         unmark(&moved.iter().map(|photo| photo.id).collect::<Vec<_>>()).await?;
         batch.clone().delete().await?;
@@ -456,10 +457,10 @@ async fn move_rejects(
                 .map(|failure| problem(&failure.rel_path, failure.error.to_string()));
             applied.problems.extend(failed);
             if applied.failed > 0 {
-                let message = format!(
-                    "{} photos could not be moved and stayed where they were.",
-                    applied.failed
-                );
+                let message = match applied.failed {
+                    1 => "1 photo could not be moved and stayed where it was.".to_owned(),
+                    failed => format!("{failed} photos could not be moved and stayed where they were."),
+                };
                 applied.trouble = Some((BatchError::FilesFailed, message));
             }
         }
@@ -668,7 +669,10 @@ async fn fill_albums(
         }
         Some((BatchError::PartlyFound, message))
     } else if applied.failed > 0 {
-        let message = format!("{} photos could not be added to the album.", applied.failed);
+        let message = match applied.failed {
+            1 => "1 photo could not be added to the album.".to_owned(),
+            failed => format!("{failed} photos could not be added to the album."),
+        };
         Some((BatchError::FilesFailed, message))
     } else {
         None
@@ -726,6 +730,7 @@ async fn save_apply(library_id: i64, batch: &Batch, applied: Applied) -> laravel
     };
     let (error_kind, error) = trouble.unzip();
     db::transaction_with_attempts(SAVE_ATTEMPTS, async |_tx| {
+        take_write_lock().await?;
         mark_moved(batch.id, &moved).await?;
         let mut batch = batch.clone();
         update!(batch {
@@ -779,10 +784,10 @@ async fn recover_batch(library: &Library, batch: &mut Batch) -> laravel::Result<
                         bytes += photo.size;
                     }
                 }
-                let message = format!(
-                    "Apply was interrupted after moving {} photos. Undo puts them back.",
-                    moved.len()
-                );
+                let message = match moved.len() {
+                    1 => "Apply was interrupted after moving 1 photo. Undo puts it back.".to_owned(),
+                    left => format!("Apply was interrupted after moving {left} photos. Undo puts them back."),
+                };
                 (BatchError::Interrupted, message)
             }
             Err(error @ (UndoError::Library { .. } | UndoError::Forbidden { .. })) => {
@@ -800,6 +805,7 @@ async fn recover_batch(library: &Library, batch: &mut Batch) -> laravel::Result<
         (BatchError::Cancelled, message.to_owned())
     };
     db::transaction_with_attempts(SAVE_ATTEMPTS, async |_tx| {
+        take_write_lock().await?;
         mark_moved(batch.id, &moved).await?;
         let mut saved = batch.clone();
         update!(saved {
@@ -828,10 +834,12 @@ async fn restore(library: &Library, mut batch: Batch, lock: LibraryLock) -> lara
     let (kind, message, problems) = match result {
         Ok(report) => return save_restore(library, &batch, report).await,
         Err(UndoError::Conflicts(conflicts)) => {
-            let message = format!(
-                "Nothing was restored: {} files are in the way. Move them aside, then undo again.",
-                conflicts.len()
-            );
+            let message = match conflicts.len() {
+                1 => "Nothing was restored: 1 file is in the way. Move it aside, then undo again.".to_owned(),
+                files => {
+                    format!("Nothing was restored: {files} files are in the way. Move them aside, then undo again.")
+                }
+            };
             let problems = conflicts
                 .iter()
                 .map(|failure| problem(&failure.rel_path, failure.error.to_string()))
@@ -863,6 +871,7 @@ async fn save_restore(library: &Library, batch: &Batch, report: UndoReport) -> l
         .map(|failure| problem(&failure.rel_path, failure.error.to_string()))
         .collect();
     db::transaction_with_attempts(SAVE_ATTEMPTS, async |_tx| {
+        take_write_lock().await?;
         let mut returned = Vec::new();
         for photo in batch.photos().get().await? {
             let path = Path::new(&photo.rel_path);
@@ -878,7 +887,10 @@ async fn save_restore(library: &Library, batch: &Batch, report: UndoReport) -> l
         if failed == 0 {
             mark_undone(&mut saved, None).await?;
         } else {
-            let message = format!("{failed} photos could not be moved back. Undo again to retry.");
+            let message = match failed {
+                1 => "1 photo could not be moved back. Undo again to retry.".to_owned(),
+                _ => format!("{failed} photos could not be moved back. Undo again to retry."),
+            };
             note(&mut saved, BatchError::FilesFailed, message, problems.clone()).await?;
             update!(saved {
                 status: BatchStatus::Partial
@@ -920,6 +932,7 @@ async fn remove_albums(library: &Library, mut batch: Batch, lock: LibraryLock, r
     let Some((kind, message)) = trouble else {
         let notice = renamed.then(|| "An album you renamed was left in Photos.".to_owned());
         return db::transaction_with_attempts(SAVE_ATTEMPTS, async |_tx| {
+            take_write_lock().await?;
             let moved = batch.photos().get().await?;
             unmark(&moved.iter().map(|photo| photo.id).collect::<Vec<_>>()).await?;
             mark_undone(&mut batch.clone(), notice.clone()).await?;

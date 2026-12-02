@@ -5,11 +5,15 @@ import BatchResult from '@/components/BatchResult';
 import GroupCard from '@/components/GroupCard';
 import LibraryProblem from '@/components/LibraryProblem';
 import Lightbox from '@/components/Lightbox';
+import Logo from '@/components/Logo';
 import ProgressBar from '@/components/ProgressBar';
+import ReviewEmpty from '@/components/ReviewEmpty';
 import ScanButton from '@/components/ScanButton';
+import { GroupSkeletons, HomeSkeleton } from '@/components/Skeleton';
 import { alert, secondaryButton } from '@/components/styles';
 import { useDecisions } from '@/components/useDecisions';
 import { isBusy, useLibraryProgress } from '@/components/useLibraryProgress';
+import { isReviewPath, usePendingPage } from '@/components/usePendingPage';
 import { formatBytes, formatCount, plural } from '@/lib/format';
 import type { ReviewPhoto, ReviewProps } from '@/types';
 
@@ -25,6 +29,8 @@ const shortcuts = [
 
 export default function Review({ library, groups }: ReviewProps) {
     const decisions = useDecisions(groups.data);
+    const pending = usePendingPage();
+    const turning = pending !== null && isReviewPath(pending);
     const { progress, offline } = useLibraryProgress(library, REVIEW_PROPS);
     const busy = isBusy(progress.status);
     // The server refuses decisions while an apply or undo has the library.
@@ -48,10 +54,11 @@ export default function Review({ library, groups }: ReviewProps) {
     }
 
     useEffect(() => {
-        if (!scroll.current) return;
+        // While the skeleton shows, there is nothing to scroll to yet.
+        if (!scroll.current || turning) return;
         scroll.current = false;
         document.querySelector('[aria-current="true"]')?.scrollIntoView({ block: 'start' });
-    }, [index, groups.current_page]);
+    }, [index, groups.current_page, turning]);
 
     /** Waits for the decisions to be saved: a visit would cancel the one being sent. */
     function turn(url: string, toEnd: boolean) {
@@ -124,6 +131,8 @@ export default function Review({ library, groups }: ReviewProps) {
     // `status` is the notice after an expired page.
     const notice = [toast, status].find((message) => typeof message === 'string');
 
+    if (pending === '/') return <HomeSkeleton />;
+
     return (
         <>
             <main className="mx-auto flex max-w-6xl flex-col gap-6 px-5 pt-8 pb-44">
@@ -131,9 +140,10 @@ export default function Review({ library, groups }: ReviewProps) {
                     <Link
                         href="/"
                         onBefore={whenSaved('/')}
-                        className="self-start text-sm text-neutral-500 hover:underline dark:text-neutral-400"
+                        className="flex items-center gap-2 self-start rounded-md text-sm text-neutral-500 hover:underline dark:text-neutral-400"
                     >
-                        ← Libraries
+                        <Logo className="size-6" />
+                        <span>← Libraries</span>
                     </Link>
                     <h1 className="text-2xl font-semibold tracking-tight break-all">{library.name}</h1>
                     <p className="text-sm text-neutral-500 tabular-nums dark:text-neutral-400">
@@ -176,23 +186,13 @@ export default function Review({ library, groups }: ReviewProps) {
                     </p>
                 )}
 
-                {decisions.groups.length === 0 ? (
-                    <div className="flex flex-col items-center gap-4 py-24 text-center">
-                        <h2 className="text-xl font-semibold">
-                            {groups.total === 0 ? 'Nothing to review' : 'Nothing on this page'}
-                        </h2>
-                        <p className="text-neutral-500 dark:text-neutral-400">
-                            {groups.total > 0 && 'There are fewer groups than there were.'}
-                            {groups.total === 0 &&
-                                (library.last_batch?.status === 'applied'
-                                    ? 'All done here. Nothing else is waiting for review.'
-                                    : 'No bursts or duplicates here. You can change the grouping settings on the Libraries page.')}
-                        </p>
-                        <Link href={groups.total === 0 ? '/' : groups.first_page_url} className={secondaryButton}>
-                            {groups.total === 0 ? 'Back to libraries' : 'Go to the first page'}
-                        </Link>
-                    </div>
-                ) : (
+                {turning && <GroupSkeletons count={3} />}
+
+                {!turning && decisions.groups.length === 0 && (
+                    <ReviewEmpty library={library} progress={progress} groups={groups} />
+                )}
+
+                {!turning &&
                     decisions.groups.map((group, position) => (
                         <GroupCard
                             key={group.id}
@@ -205,8 +205,7 @@ export default function Review({ library, groups }: ReviewProps) {
                             onRejectOthers={() => decisions.rejectOthers(group.id)}
                             onOpen={setViewing}
                         />
-                    ))
-                )}
+                    ))}
 
                 {groups.last_page > 1 && decisions.groups.length > 0 && (
                     <nav aria-label="Pages" className="flex items-center justify-between gap-3">
@@ -231,18 +230,21 @@ export default function Review({ library, groups }: ReviewProps) {
                 <p role="status" className="text-sm text-neutral-500 empty:hidden dark:text-neutral-400">
                     {edge ?? (decisions.saving ? 'Saving…' : '')}
                 </p>
-                <ul aria-label="Keyboard shortcuts" className="flex flex-wrap justify-center gap-x-6 gap-y-2">
+                <ul
+                    aria-label="Keyboard shortcuts"
+                    className="flex flex-wrap justify-center gap-x-3 gap-y-2 sm:gap-x-6"
+                >
                     {shortcuts.map(({ keys, label }) => (
-                        <li key={label} className="flex items-center gap-2">
+                        <li key={label} className="flex items-center gap-1.5 sm:gap-2">
                             {keys.map((key) => (
                                 <kbd
                                     key={key}
-                                    className="min-w-9 rounded-lg border border-b-2 border-neutral-300 px-2.5 py-1 text-center font-mono text-base dark:border-white/20"
+                                    className="min-w-7 rounded-lg border border-b-2 border-neutral-300 px-1.5 py-0.5 text-center font-mono text-sm sm:min-w-9 sm:px-2.5 sm:py-1 sm:text-base dark:border-white/20"
                                 >
                                     {key}
                                 </kbd>
                             ))}
-                            <span className="text-sm text-neutral-600 dark:text-neutral-300">{label}</span>
+                            <span className="text-xs text-neutral-600 sm:text-sm dark:text-neutral-300">{label}</span>
                         </li>
                     ))}
                 </ul>

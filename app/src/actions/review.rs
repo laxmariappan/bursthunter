@@ -7,6 +7,7 @@
 use laravel::db;
 use laravel::model::update;
 
+use crate::actions::take_write_lock;
 use crate::models::{Decision, Group, Library, Photo};
 
 const SAVE_ATTEMPTS: u32 = 5;
@@ -22,6 +23,7 @@ pub enum Saved {
 
 pub async fn decide(photo: &Photo, decision: Decision) -> laravel::Result<Saved> {
     db::transaction_with_attempts(SAVE_ATTEMPTS, async |_tx| {
+        take_write_lock().await?;
         if is_locked(photo.library_id).await? {
             return Ok(Saved::Locked);
         }
@@ -34,6 +36,7 @@ pub async fn decide(photo: &Photo, decision: Decision) -> laravel::Result<Saved>
 
 pub async fn keep_all(group: &Group) -> laravel::Result<Saved> {
     db::transaction_with_attempts(SAVE_ATTEMPTS, async |_tx| {
+        take_write_lock().await?;
         if is_locked(group.library_id).await? {
             return Ok(Saved::Locked);
         }
@@ -48,6 +51,7 @@ pub async fn keep_all(group: &Group) -> laravel::Result<Saved> {
 /// keep, or else the best shot. `NotOffered` if there is no such photo in the group.
 pub async fn reject_others(group: &Group, keeper: Option<i64>) -> laravel::Result<Saved> {
     db::transaction_with_attempts(SAVE_ATTEMPTS, async |_tx| {
+        take_write_lock().await?;
         if is_locked(group.library_id).await? {
             return Ok(Saved::Locked);
         }

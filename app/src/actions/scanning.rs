@@ -18,7 +18,7 @@ use laravel::time::{Dates, ToSpan};
 use laravel::{db, task};
 use tokio::sync::mpsc;
 
-use crate::actions::{batches, grouping};
+use crate::actions::{batches, grouping, take_write_lock};
 use crate::config::data::DataDir;
 use crate::jobs::{RegroupLibrary, ScanLibrary};
 use crate::models::{Decision, Library, LibraryError, LibraryKind, LibraryStatus, Photo, ScannedPhoto};
@@ -233,6 +233,7 @@ pub async fn scan(library: &mut Library, lock: LibraryLock) -> laravel::Result<(
     .await?;
     let current = &*library;
     db::transaction_with_attempts(SAVE_ATTEMPTS, async |_tx| {
+        take_write_lock().await?;
         save(current, &scanned).await?;
         grouping::regroup(current).await?;
         finish(&mut current.clone(), &scanned).await
@@ -250,6 +251,7 @@ pub async fn regroup(library: &mut Library, _lock: LibraryLock) -> laravel::Resu
     batches::recover(library, None).await?;
     let current = &*library;
     db::transaction_with_attempts(SAVE_ATTEMPTS, async |_tx| {
+        take_write_lock().await?;
         grouping::regroup(current).await?;
         let mut ready = current.clone();
         update!(ready {

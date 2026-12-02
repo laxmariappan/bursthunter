@@ -49,7 +49,7 @@ Set up in T0.4, following the bundled `database.md`:
 - `app/Cargo.toml` features: `database-sqlite` only. `database-postgres`, `redis` and `sqs` are gone (each is only needed for its own driver). `opentelemetry` is not enabled.
 - `app/src/config/database.rs` defaults to the `sqlite` connection on that file, built from SQLx options so any path works. `DB_CONNECTION` and `DATABASE_URL` still override it.
 - Session, cache and queue use the `database` drivers, set in `.env` / `.env.example`.
-- Tests use their own database copies under `app/storage/app/` (override in `src/testing.rs`), never the real data directory.
+- Tests use an in-memory database each (override in `src/testing.rs`), never the real data directory. File copies were flaky: laravel-rust 0.1.4 releases a copy's slot before the last test's connection has closed, and the next test's claim then fails at once with "database is locked". Tests that need a real file use `testing::create_on_a_database_file` and run `migrate`.
 - Fresh clone, no hand editing: in `app/`, run `npm ci && npm run build`, `laravel key:generate` (creates `.env` from `.env.example`), then `laravel migrate`.
 - Run the app and its commands from `app/`: `.env` and the relative paths depend on it.
 
@@ -139,7 +139,7 @@ Models in `app/src/models/` (`Library`, `Photo`, `Group`, `Batch`, each with a f
 - Batches: `status` is `applying` (insert before the first move or album), `applied`, `partial` (apply or undo incomplete; still undoable) or `undone` (with `undone_at`). Folder: `manifest_path`. Photos: `albums`, JSON of the engine's `CreatedAlbum`; call `Batch::record_album` before adding to it (the engine's `record` callback is synchronous: T4.4 bridges it).
 - Cascades: deleting a library removes its photos, groups and batches. Deleting a group, batch or best photo only nulls the references (regrouping must also reset `decision` and `score`). No model has delete hooks: rows never touch files.
 - SQLite: every connection sets `busy_timeout = 15000` and `journal_mode = WAL` (`database.md`, "Driver options"; `initialize`). Foreign keys are on by SQLx's default. `synchronous` stays at FULL so a recorded batch survives a power cut.
-- T4.x: a transaction that reads and then writes can fail with `SQLITE_BUSY` at once, whatever the timeout. Use `db::transaction_with_attempts`.
+- A transaction that reads and then writes fails with `SQLITE_BUSY` at once, whatever the timeout, and `db::transaction_with_attempts` retries without a pause. Use it, and call `actions::take_write_lock` first in the closure (`tests/contention.rs`).
 - `app/Cargo.toml` builds the engine and its decoder crates with `opt-level = 2` in dev (not timed).
 
 ## App data directory (T3.2)

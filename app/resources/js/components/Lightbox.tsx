@@ -5,7 +5,7 @@ import type { ReviewPhoto } from '@/types';
 /** One photo at full size. `/full` is only asked for while this is open. `Esc` closes it. */
 export default function Lightbox({ photo, onClose }: { photo: ReviewPhoto; onClose: () => void }) {
     const dialog = useRef<HTMLDialogElement>(null);
-    const [failed, setFailed] = useState(false);
+    const [image, setImage] = useState<'loading' | 'shown' | 'failed'>('loading');
 
     useEffect(() => {
         if (!dialog.current?.open) dialog.current?.showModal();
@@ -31,15 +31,21 @@ export default function Lightbox({ photo, onClose }: { photo: ReviewPhoto; onClo
                         Close (Esc)
                     </button>
                 </div>
-                <div className="flex min-h-0 flex-1 items-center justify-center">
-                    {failed ? (
+                <div className="relative flex min-h-0 flex-1 items-center justify-center">
+                    {image === 'loading' && (
+                        <p role="status" className="absolute text-neutral-400 motion-safe:animate-pulse">
+                            Loading photo…
+                        </p>
+                    )}
+                    {image === 'failed' ? (
                         <p role="alert">This photo could not be opened. It may have been moved.</p>
                     ) : (
                         <img
                             src={photo.full_url}
                             alt={photo.name}
-                            onError={() => setFailed(true)}
-                            className="max-h-full max-w-full object-contain"
+                            onLoad={() => setImage('shown')}
+                            onError={() => setImage('failed')}
+                            className={`max-h-full max-w-full object-contain transition-opacity ${image === 'loading' ? 'opacity-0' : ''}`}
                         />
                     )}
                 </div>

@@ -1,4 +1,5 @@
 import { type MouseEvent, useState } from 'react';
+import { Shimmer } from '@/components/Skeleton';
 import { secondaryButton } from '@/components/styles';
 import { plural } from '@/lib/format';
 import type { ReviewGroup, ReviewPhoto } from '@/types';
@@ -103,9 +104,11 @@ interface ThumbProps {
 }
 
 function Thumb({ photo, locked, position, onToggle, onOpen }: ThumbProps) {
-    const [missing, setMissing] = useState(false);
+    const [image, setImage] = useState<'loading' | 'shown' | 'missing'>('loading');
     const rejected = photo.decision === 'reject';
     const kept = photo.decision === 'keep';
+    let opacity = rejected ? 'opacity-35' : '';
+    if (image === 'loading') opacity = 'opacity-0';
 
     return (
         <li className="flex flex-col gap-2">
@@ -119,22 +122,24 @@ function Thumb({ photo, locked, position, onToggle, onOpen }: ThumbProps) {
                     title={photo.name}
                     onMouseDown={keepFocus}
                     onClick={onToggle}
-                    className={`block aspect-4/3 w-full overflow-hidden rounded-xl bg-neutral-100 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-neutral-500 dark:bg-white/5 ${
+                    className={`relative grid aspect-4/3 w-full scroll-mb-44 place-items-center overflow-hidden rounded-xl bg-neutral-100 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-neutral-500 dark:bg-white/5 ${
                         photo.is_best
                             ? 'ring-2 ring-sky-500 ring-offset-2 ring-offset-white dark:ring-offset-neutral-950'
                             : ''
                     }`}
                 >
-                    {missing ? (
-                        <span className="text-xs text-neutral-500">No preview</span>
+                    {image === 'loading' && <Shimmer className="absolute inset-0 !bg-neutral-200 dark:!bg-white/10" />}
+                    {image === 'missing' ? (
+                        <span className="text-xs text-neutral-500 dark:text-neutral-400">No preview</span>
                     ) : (
                         <img
                             src={photo.thumb_url}
                             alt=""
                             loading="lazy"
                             decoding="async"
-                            onError={() => setMissing(true)}
-                            className={`size-full object-contain transition-opacity ${rejected ? 'opacity-35' : ''}`}
+                            onLoad={() => setImage('shown')}
+                            onError={() => setImage('missing')}
+                            className={`absolute inset-0 size-full object-contain transition-opacity ${opacity}`}
                         />
                     )}
                 </button>
@@ -146,7 +151,7 @@ function Thumb({ photo, locked, position, onToggle, onOpen }: ThumbProps) {
                         </span>
                     )}
                     {photo.is_best && (
-                        <span className="rounded-full bg-sky-500 px-2 py-1 text-xs leading-4 font-semibold text-white">
+                        <span className="rounded-full bg-sky-700 px-2 py-1 text-xs leading-4 font-semibold text-white">
                             Best
                         </span>
                     )}
@@ -168,7 +173,7 @@ function Thumb({ photo, locked, position, onToggle, onOpen }: ThumbProps) {
                     title="Open photo"
                     onMouseDown={keepFocus}
                     onClick={onOpen}
-                    className="absolute right-2 bottom-2 grid size-8 place-items-center rounded-full bg-black/60 text-white hover:bg-black/80 focus-visible:outline-2 focus-visible:outline-sky-500"
+                    className="absolute right-2 bottom-2 grid size-8 scroll-mb-44 place-items-center rounded-full bg-black/60 text-white hover:bg-black/80 focus-visible:outline-2 focus-visible:outline-sky-500"
                 >
                     <svg viewBox="0 0 16 16" aria-hidden="true" className="size-4" fill="none" stroke="currentColor">
                         <path d="M9.5 2.5h4v4M13.5 2.5 9 7M6.5 13.5h-4v-4M2.5 13.5 7 9" strokeWidth="1.5" />

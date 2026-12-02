@@ -22,6 +22,12 @@
         @apply bg-white text-neutral-900 dark:bg-neutral-950 dark:text-neutral-100;
     }
 
+    /* For whatever has no ring of its own: links, disclosures. */
+    :focus-visible {
+        outline: 2px solid var(--color-sky-500);
+        outline-offset: 2px;
+    }
+
     button:not(:disabled) {
         cursor: pointer;
     }
