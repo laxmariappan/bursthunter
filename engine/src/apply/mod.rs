@@ -183,6 +183,9 @@ pub fn apply_recorded(
 /// listed in [`UndoError::Conflicts`]. The manifest is not trusted: it must be
 /// `<library>/_bursthunter_review/<batch>/manifest.json` and may only name photos inside that batch and the
 /// library. The manifest and the batch folders are left behind. Blocks, like [`apply`].
+///
+/// Also removes what interrupted moves of these photos left behind and is provably stale: partial copies, and
+/// the notes of the exFAT way of moving once the photo they belong to is whole at its original path.
 pub fn undo(library: &Path, manifest_path: &Path) -> Result<UndoReport, UndoError> {
     undo_with(library, manifest_path, &Primitives::SYSTEM)
 }
@@ -541,7 +544,38 @@ fn undo_with(library: &Path, manifest_path: &Path, primitives: &Primitives) -> R
         // The photos are back: failing to tidy up after an earlier, interrupted run is not worth reporting.
         let _ = dir.remove_partials(contents);
     }
+    for record in &manifest.files {
+        // Likewise. Where it cannot be told whether a note is stale, it stays.
+        let _ = remove_stale_notes(&root, &batch, record);
+    }
     Ok(report)
+}
+
+/// Removes the notes that a move of this photo, killed before it could do so, left behind. Only once the photo
+/// has been read whole at its original path: the note for that path, and the one for its place in the batch if
+/// nothing is there or the photo is. A note beside anything else, such as an empty file, stays.
+fn remove_stale_notes(root: &Dir, batch: &Dir, record: &Record) -> Result<(), FileError> {
+    let (folders, name) = safe_parts(Path::new(&record.from))?;
+    let original = Spot::new(root.descend(&folders)?, &name);
+    let moved = match batch.descend(&folders) {
+        Ok(dir) => Some(Spot::new(dir, &name)).filter(Spot::has_note),
+        Err(Errno::NOENT) => None,
+        Err(errno) => return Err(errno.into()),
+    };
+    // An empty photo could not be told from a reservation. Without notes there is nothing to read the photo for.
+    if record.size == 0 || !(original.has_note() || moved.is_some()) {
+        return Ok(());
+    }
+    if original.holds(record.size, record.sha256)?.is_none() {
+        return Ok(());
+    }
+    original.remove_note()?;
+    if let Some(moved) = moved
+        && (!moved.exists()? || moved.holds(record.size, record.sha256)?.is_some())
+    {
+        moved.remove_note()?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

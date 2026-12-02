@@ -374,4 +374,5 @@ Columns read from that table (all required):
 - Fixed in the engine after the review: 1, 3, 4, 6, 7 and the engine side of 2.
 
 ## Known issue (after T6.4)
-- On drives without safe renames (exFAT), a kill after a move but before its claim note is removed can leave an empty claim note that a retried undo does not delete. No photo data is lost. Not fixed.
+- Fixed (2026-12-03): on drives without safe renames (exFAT), a kill after a move but before its claim note was removed left an empty note that a retried undo did not delete. `undo` now removes the notes of the batch's photos, but only an empty regular file with the note's exact name, and only after reading the photo whole at its original path; the note in the batch folder only if its name is free or holds the photo too.
+- Left on purpose: a note beside an empty reservation in the batch folder (apply killed before the rename; both stay, the original is intact); notes where the photo is not whole at its original path (edited, moved or removed since). Notes are only cleared by an `undo` of their batch that is not refused.

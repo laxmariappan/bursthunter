@@ -357,6 +357,156 @@ fn an_apply_killed_between_claiming_a_name_and_filling_it_can_be_undone() {
     }
 }
 
+/// Moves over the reservation, then dies before the note that went with it is removed.
+const DIES_BEFORE_REMOVING_THE_NOTE: Primitives = Primitives {
+    replace: |from, to| {
+        (Primitives::SYSTEM.replace)(from, to)?;
+        panic!("killed after the rename")
+    },
+    ..NEITHER
+};
+
+/// The two ways of moving that leave notes, each dying before it removes its first one.
+const DYING_WITH_A_NOTE: [(Primitives, Primitives); 2] = [
+    (NEITHER, DIES_BEFORE_REMOVING_THE_NOTE),
+    (
+        OTHER_DEVICE_TO_EXFAT,
+        Primitives {
+            replace: DIES_BEFORE_REMOVING_THE_NOTE.replace,
+            ..OTHER_DEVICE_TO_EXFAT
+        },
+    ),
+];
+
+/// Where the note claiming `name` in `folder` goes.
+fn note(folder: &Path, name: &str) -> PathBuf {
+    let hash = ContentHash::of(name.as_bytes()).to_string();
+    folder.join(format!(".bursthunter-claim-{}", &hash[..16]))
+}
+
+#[test]
+fn an_undo_killed_before_removing_its_note_leaves_none_when_run_again() {
+    for (primitives, dying) in DYING_WITH_A_NOTE {
+        let (tmp, rejects) = library();
+        let manifest = apply(tmp.path(), &rejects).unwrap().manifest_path.unwrap();
+
+        let crash = panic::catch_unwind(AssertUnwindSafe(|| undo_with(tmp.path(), &manifest, &dying)));
+
+        assert!(crash.is_err());
+        assert_intact(&tmp.path().join(NAMES[0]), NAMES[0], &rejects[0]);
+        assert_eq!(helpers(tmp.path()), [note(tmp.path(), "a.jpg")]);
+        let undone = undo_with(tmp.path(), &manifest, &primitives).unwrap();
+        assert!(undone.failed.is_empty() && undone.missing.is_empty(), "{undone:?}");
+        for (name, reject) in NAMES.iter().zip(&rejects) {
+            assert_intact(&tmp.path().join(name), name, reject);
+        }
+        assert!(helpers(tmp.path()).is_empty(), "{:?}", helpers(tmp.path()));
+    }
+}
+
+#[test]
+fn an_apply_killed_before_removing_its_note_leaves_none_after_undo() {
+    for (primitives, dying) in DYING_WITH_A_NOTE {
+        let (tmp, rejects) = library();
+
+        let crash = panic::catch_unwind(AssertUnwindSafe(|| {
+            apply_with(tmp.path(), &rejects, &dying, |_| Ok(()))
+        }));
+
+        assert!(crash.is_err());
+        let batch = only_batch(tmp.path());
+        assert_eq!(helpers(tmp.path()).len(), 1);
+        assert!(note(&batch, "a.jpg").is_file());
+        let undone = undo_with(tmp.path(), &batch.join(MANIFEST_FILE), &primitives).unwrap();
+        assert!(undone.failed.is_empty() && undone.missing.is_empty(), "{undone:?}");
+        for (name, reject) in NAMES.iter().zip(&rejects) {
+            assert_intact(&tmp.path().join(name), name, reject);
+        }
+        assert!(helpers(tmp.path()).is_empty(), "{:?}", helpers(tmp.path()));
+    }
+}
+
+#[test]
+fn a_note_written_before_its_reservation_is_removed_by_undo() {
+    let (tmp, rejects) = library();
+    let manifest = apply(tmp.path(), &rejects[1..]).unwrap().manifest_path.unwrap();
+    undo(tmp.path(), &manifest).unwrap();
+    // As if apply, and an undo, had each been killed right after writing a note.
+    let batch = manifest.parent().unwrap();
+    fs::write(note(&batch.join("sub"), "b.jpg"), b"").unwrap();
+    fs::write(note(&tmp.path().join("sub/deep"), "c.jpg"), b"").unwrap();
+
+    let undone = undo(tmp.path(), &manifest).unwrap();
+
+    assert_eq!(undone.in_place.len(), 2, "{undone:?}");
+    assert!(helpers(tmp.path()).is_empty(), "{:?}", helpers(tmp.path()));
+}
+
+#[test]
+fn a_note_that_is_not_provably_stale_and_ours_is_left_alone() {
+    let (tmp, rejects) = library();
+    let manifest = apply(tmp.path(), &rejects).unwrap().manifest_path.unwrap();
+    undo(tmp.path(), &manifest).unwrap();
+    let (root, batch) = (tmp.path(), manifest.parent().unwrap());
+    // Not empty: not a note of ours.
+    let written = note(root, "a.jpg");
+    fs::write(&written, b"somebody's").unwrap();
+    // A symlink, even to an empty file.
+    fs::write(root.join("empty"), b"").unwrap();
+    let link = note(&root.join("sub"), "b.jpg");
+    std::os::unix::fs::symlink(root.join("empty"), &link).unwrap();
+    // Another file where the photo was: it may not be back.
+    fs::write(root.join(NAMES[2]), b"another picture").unwrap();
+    let beside_another = note(&root.join("sub/deep"), "c.jpg");
+    fs::write(&beside_another, b"").unwrap();
+    let for_another_in_batch = note(&batch.join("sub/deep"), "c.jpg");
+    fs::write(&for_another_in_batch, b"").unwrap();
+    // A name the batch does not have.
+    let unlisted = note(root, "z.jpg");
+    fs::write(&unlisted, b"").unwrap();
+    // A note that still vouches for an empty file in the batch.
+    fs::write(batch.join(NAMES[0]), b"").unwrap();
+    let vouching = note(batch, "a.jpg");
+    fs::write(&vouching, b"").unwrap();
+    // Something else than the photo at the name in the batch.
+    fs::write(batch.join(NAMES[1]), b"half").unwrap();
+    let beside_half = note(&batch.join("sub"), "b.jpg");
+    fs::write(&beside_half, b"").unwrap();
+
+    let undone = undo(root, &manifest).unwrap();
+
+    assert_eq!(undone.in_place.len(), 3, "{undone:?}");
+    assert_eq!(fs::read(&written).unwrap(), b"somebody's");
+    assert!(fs::symlink_metadata(&link).unwrap().is_symlink() && root.join("empty").is_file());
+    for kept in [
+        &beside_another,
+        &for_another_in_batch,
+        &unlisted,
+        &vouching,
+        &beside_half,
+    ] {
+        assert!(kept.is_file(), "{kept:?}");
+    }
+    assert_eq!(fs::read(batch.join(NAMES[0])).unwrap(), b"");
+    assert_eq!(fs::read(batch.join(NAMES[1])).unwrap(), b"half");
+    assert_eq!(fs::read(root.join(NAMES[2])).unwrap(), b"another picture");
+}
+
+#[test]
+fn an_undo_that_refuses_removes_no_note() {
+    let (tmp, rejects) = library();
+    let manifest = apply(tmp.path(), &rejects).unwrap().manifest_path.unwrap();
+    fs::write(tmp.path().join(NAMES[0]), content(NAMES[0])).unwrap();
+    let stale = note(tmp.path(), "a.jpg");
+    fs::write(&stale, b"").unwrap();
+    fs::write(tmp.path().join(NAMES[1]), b"in the way").unwrap();
+
+    let outcome = undo(tmp.path(), &manifest);
+
+    assert!(matches!(outcome, Err(UndoError::Conflicts(_))), "{outcome:?}");
+    assert!(stale.is_file());
+}
+
 #[test]
 fn an_empty_file_that_nothing_vouches_for_is_left_alone() {
     let (tmp, rejects) = library();

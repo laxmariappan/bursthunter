@@ -9,7 +9,7 @@
 - Release binary is about 45 MB and needs `app/public/` and `app/resources/views/` beside it.
 - By hand: `docs/MANUAL_TESTS.md` (Full Disk Access, Automation) on a small test library.
 - Before pushing: review personal and machine details in `docs/`, and `.claude/settings.json` allow rules.
-- Known issue: possible stray empty claim note on exFAT after a kill (DECISIONS). Details: `docs/QA_REPORT.md`.
+- exFAT stray claim note after a kill: fixed 2026-12-03; remaining deliberate cases in DECISIONS. QA: `docs/QA_REPORT.md`.
 
 Append-only. Format: `YYYY-MM-DD HH:MM T#.# done|failed|blocked: one line`
 
@@ -56,3 +56,4 @@ Append-only. Format: `YYYY-MM-DD HH:MM T#.# done|failed|blocked: one line`
 2026-12-02 22:25 T6.2 done: release: 44.8 MiB binary, first 200 in ~31 ms; needs public/ and resources/views/ beside it; non-loopback --host refused
 2026-12-02 22:31 T6.3 done: README quick start tested on a fresh clone; docs/DEMO.md 60-second script
 2026-12-02 22:57 T6.4 done: final QA: all PRD items pass except real Apple Photos (P2-P7, in BLOCKERS); verify and smoke OK
+2026-12-03 00:36 T6.4 done: follow-up: undo removes stale exFAT claim notes once the photo is verified whole; 315 tests pass, ignored exFAT tests pass

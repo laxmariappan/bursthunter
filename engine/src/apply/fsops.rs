@@ -197,6 +197,20 @@ impl Spot {
         Ok(())
     }
 
+    /// Whether there is a note claiming this name: under its note's name, an empty regular file, as notes are
+    /// written. Anything else under that name is not one of ours.
+    pub(super) fn has_note(&self) -> bool {
+        self.claim().is_empty_file()
+    }
+
+    /// Removes that note. The caller must know that no move to this name is under way or waiting to be undone.
+    pub(super) fn remove_note(&self) -> Result<(), Errno> {
+        if self.has_note() {
+            self.claim().unlink()?;
+        }
+        Ok(())
+    }
+
     fn unlink(&self) -> Result<(), Errno> {
         rustix::fs::unlinkat(self.dir.fd(), &self.name, AtFlags::empty())
     }
