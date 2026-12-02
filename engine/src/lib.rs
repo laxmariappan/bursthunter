@@ -4,6 +4,7 @@
 pub mod analyze;
 #[cfg(feature = "fixtures")]
 pub mod fixtures;
+pub mod group;
 pub mod hash;
 pub mod meta;
 pub mod scan;

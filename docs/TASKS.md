@@ -27,7 +27,7 @@ Repo layout target:
 - [x] **T1.2** `scan` module: walk folder, filter extensions, skip hidden + `_bursthunter_review`, return `FileEntry { rel_path, size, mtime }`. Owner: `engine`. Verify: unit tests.
 - [x] **T1.3** `meta` module: EXIF `DateTimeOriginal` → fallback mtime; width/height. Owner: `engine`. Verify: unit tests.
 - [x] **T1.4** `analyze` module: decode, downscale to 512px longest edge, phash, Laplacian variance, exposure penalty. Parallel with `rayon`. Owner: `engine`. Verify: test "blurred scores lower than sharp" for every σ.
-- [ ] **T1.5** `group` module: burst grouping + duplicate grouping + best pick, configurable thresholds. Owner: `engine`. Verify: integration test on fixtures matches `expected.json` exactly.
+- [x] **T1.5** `group` module: burst grouping + duplicate grouping + best pick, configurable thresholds. Owner: `engine`. Verify: integration test on fixtures matches `expected.json` exactly.
 - [ ] **T1.6** `thumbs` module: 400px JPEG thumbnails in a cache dir keyed by content hash. Owner: `engine`. Verify: unit test.
 - [ ] **T1.7** `apply` module (folder sources): move rejects to `_bursthunter_review/<batch>/`, preserve rel paths, write manifest; `undo(manifest)` restores; refuses on conflicts. Owner: `engine`. Verify: test round-trip with SHA-256 checksums identical.
 - [ ] **T1.8** Benchmark example: time a scan of N generated images; log images/sec in PROGRESS. Owner: `engine`. Verify: number recorded.

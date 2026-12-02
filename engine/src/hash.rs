@@ -28,6 +28,11 @@ impl PerceptualHash {
         (self.0 ^ other.0).count_ones()
     }
 
+    /// Number of set bits.
+    pub(crate) fn ones(self) -> u32 {
+        self.0.count_ones()
+    }
+
     pub(crate) fn of(image: &GrayImage) -> Self {
         let hash = HasherConfig::with_bytes_type::<[u8; 8]>()
             .hash_alg(HashAlg::Gradient)

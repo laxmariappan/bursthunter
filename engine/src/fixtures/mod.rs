@@ -21,6 +21,8 @@ use destination::{Destination, io};
 /// wrong mtime. `Mtime` fixtures have no EXIF; their mtime is the capture time.
 pub use crate::meta::TimeSource;
 
+pub use crate::group::GroupKind;
+
 /// Name of the ground-truth file written at the fixture root.
 pub const EXPECTED_FILE: &str = "expected.json";
 
@@ -97,13 +99,6 @@ pub struct ExpectedGroup {
     pub best: String,
     /// Ordered by capture time.
     pub members: Vec<String>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum GroupKind {
-    Burst,
-    Duplicate,
 }
 
 #[derive(Clone, Copy)]

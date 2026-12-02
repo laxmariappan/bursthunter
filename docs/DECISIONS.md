@@ -95,6 +95,16 @@ Set up in T0.4, following the bundled `database.md`:
 - `exposure_penalty` is the share (0.0 to 1.0) of pixels below 5 or above 250; `sharpness` is stored unpenalised. T1.5 combines them.
 - Limits (`analyze::Options`): 250 MP, 65535 px per side, 512 MiB per file; at most 8 photos decoded at once. 32 synthetic 48 MP JPEGs on this Mac: 0.7 s, 1.9 GB peak memory.
 
+## Grouping and picking (T1.5)
+`group::group(&[Candidate], &Settings)` is pure: regroup (S3) uses stored analysis only. Each photo is in at most one group; singletons are not returned. Photos are taken in order of capture time, then `rel_path`.
+- **Burst:** at most `burst_gap_secs` after the burst's latest shot, and within `similar_threshold` of its **first** shot (no drift in a slowly changing series). Interleaved bursts stay open side by side.
+- **Burst wins over duplicate:** bursts whose first shots are within `duplicate_threshold` merge; a lone photo within it of any burst shot joins that burst (kind `burst`) and pulls in nothing further.
+- **Duplicates:** the other photos are compared with the first photo of each duplicate group only (no transitive chains).
+- **Departure from F6:** a hash with fewer than 4 set or unset bits (blank or evenly graded picture) matches library-wide only if the SHA-256 is equal, so unrelated black or white frames are not rejected as duplicates. Bursts use the normal rule.
+- **Quality:** `sharpness * (1 - exposure_penalty)`. **Keeper:** among members within 5% of the highest quality, most pixels, then higher quality, earlier capture, smaller `rel_path`.
+- **Score:** `min(100, 100 * quality / keeper's quality)`, so the keeper always has the highest score (F7); a smaller near-equal picture can also show 100. All 100 if the keeper's quality is 0.
+- 20,000 synthetic candidates group in about 0.2 s, 0.5 s when nothing matches (test build, this Mac). The comparison is quadratic at worst.
+
 ## Host header allowlist (M0 QA)
 - `ensure_loopback_host` (`app/src/http/middleware/loopback_host.rs`) is prepended to the global middleware: any `Host` other than `127.0.0.1`, `localhost` or `[::1]`, with an optional port, or a missing one, gets `400`. It guards against DNS rebinding.
 - The framework's `TrustHosts` is removed: it checks nothing in `local`/`testing`, and in production would refuse `localhost`.
