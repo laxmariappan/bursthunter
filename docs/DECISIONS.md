@@ -219,3 +219,14 @@ Columns read from that table (all required):
 - `ZDIRECTORY`/`ZFILENAME` are untrusted: no absolute paths or `..`, and the canonical file must be inside `originals/` (or `resources/derivatives/`). Referenced files are therefore not opened; they count in `refused_paths`.
 - For T2.4 and the app: take capture time from the asset, not the file (renditions may carry no EXIF). Re-scan on UUID + `modified_at_ms` (PRD P7), and also on the file's path, size and mtime, since a download may not change the date.
 - `FakeLibrary` creates only a new `Fake.photoslibrary`, in the temp directory or under `.bursthunter-data/fixtures/`.
+
+## Photos albums (T2.3)
+**Unverified: no script has been run against Photos.** Checked on macOS 26.6.2 only: the commands match `Photos.sdef` (Photos 11.0), the three scripts compile with `osacompile`, and app-free AppleScript showed that UTF-8 `argv`, the prefix test and the free-name loop behave.
+- Constant scripts in `engine/src/photos_albums/scripts/`, run as `/usr/bin/osascript - <args>` with the script on stdin. Data is only ever `argv`; asset UUIDs and album ids are validated types.
+- Removal: `photos_albums::undo` finds albums by the id returned at creation, never by name, and only while the name still starts with `BurstHunter – ` (renamed ones are left alone). `Photos.sdef` says `delete` works on albums and folders only; a unit test keeps the single `delete` to that one album.
+- Names: `BurstHunter – Review YYYY-MM-DD` and `… Best …`, with ` (2)`, ` (3)` if taken. No album for an empty list.
+- `apply(runner, date, rejects, keepers, record)`: `record` gets each album before anything is added to it; if it fails, the empty album is removed again. `ApplyError.report` lists what exists after a failure. 200 photos per script, 300 s Apple event timeout, process killed after 330 s.
+- Errors: -1743 is `NotAuthorized`; -1712, -600, -609 and the process timeout are `NotResponding`. osascript's message text is dropped, as it can quote names or ids.
+- A timeout or crash while creating can leave an empty album whose id we never got.
+- Assumptions: media item id is `<UUID>/L0/001` (the bare UUID is tried next); an unknown item or album gives error -1728; `album id` also finds an album the user moved into a folder.
+- Scripts act on the library Photos has open. With another one open, photos come back as `not_found` and undo says `gone`: the UI should say so and keep the batch undoable.

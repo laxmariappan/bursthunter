@@ -1,0 +1,174 @@
+//! Running scripts with `osascript`.
+
+use std::io::{self, ErrorKind, Read, Write};
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+/// Where macOS keeps `osascript`. Not looked up in `PATH`.
+const OSASCRIPT: &str = "/usr/bin/osascript";
+/// A little longer than the scripts' own timeout, which gives the better error.
+const TIMEOUT: Duration = Duration::from_secs(330);
+
+/// A constant script and the arguments it is run with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Script {
+    source: &'static str,
+    args: Vec<String>,
+}
+
+impl Script {
+    pub(super) fn new(source: &'static str, args: Vec<String>) -> Self {
+        Self { source, args }
+    }
+
+    pub fn source(&self) -> &'static str {
+        self.source
+    }
+
+    /// The script's `argv`.
+    pub fn args(&self) -> &[String] {
+        &self.args
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ScriptOutput {
+    pub success: bool,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+pub trait ScriptRunner {
+    /// Runs the script to its end. An [`ErrorKind::TimedOut`] error means it was given up on.
+    fn run(&self, script: &Script) -> io::Result<ScriptOutput>;
+}
+
+/// The real thing. The first script that talks to Photos makes macOS ask the user for permission. **Tests must
+/// not run album scripts with it.**
+#[derive(Debug, Clone)]
+pub struct Osascript {
+    program: PathBuf,
+    /// Makes the program read its script from standard input and take what follows as arguments.
+    from_stdin: &'static str,
+    timeout: Duration,
+}
+
+impl Osascript {
+    /// `None` where `osascript` is not installed.
+    pub fn find() -> Option<Self> {
+        let program = PathBuf::from(OSASCRIPT);
+        program.is_file().then_some(Self {
+            program,
+            from_stdin: "-",
+            timeout: TIMEOUT,
+        })
+    }
+}
+
+impl ScriptRunner for Osascript {
+    fn run(&self, script: &Script) -> io::Result<ScriptOutput> {
+        let mut child = Command::new(&self.program)
+            .arg(self.from_stdin)
+            .args(&script.args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let result = talk(&mut child, script.source, self.timeout);
+        if result.is_err() {
+            // It may have ended meanwhile.
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        result
+    }
+}
+
+fn talk(child: &mut Child, source: &str, timeout: Duration) -> io::Result<ScriptOutput> {
+    let stdout = collect(child.stdout.take());
+    let stderr = collect(child.stderr.take());
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(source.as_bytes())?;
+    }
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            return Err(ErrorKind::TimedOut.into());
+        }
+        thread::sleep(Duration::from_millis(20));
+    };
+    let text = |reader: thread::JoinHandle<io::Result<Vec<u8>>>| {
+        let bytes = reader
+            .join()
+            .map_err(|_| io::Error::other("reading the reply failed"))??;
+        io::Result::Ok(String::from_utf8_lossy(&bytes).into_owned())
+    };
+    Ok(ScriptOutput {
+        success: status.success(),
+        stdout: text(stdout)?,
+        stderr: text(stderr)?,
+    })
+}
+
+/// Reads on a thread of its own, so that a long reply cannot block the script.
+fn collect(pipe: Option<impl Read + Send + 'static>) -> thread::JoinHandle<io::Result<Vec<u8>>> {
+    thread::spawn(move || {
+        let mut bytes = Vec::new();
+        if let Some(mut pipe) = pipe {
+            pipe.read_to_end(&mut bytes)?;
+        }
+        Ok(bytes)
+    })
+}
+
+// A shell stands in for `osascript`.
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    fn shell(timeout: Duration) -> Osascript {
+        Osascript {
+            program: PathBuf::from("/bin/sh"),
+            from_stdin: "-s",
+            timeout,
+        }
+    }
+
+    #[test]
+    fn passes_the_script_on_stdin_and_the_data_as_arguments() {
+        let script = Script::new(
+            "printf %s \"$1\"; echo oops >&2; exit 3",
+            vec!["$(false) \"x\"".to_owned()],
+        );
+        let output = shell(Duration::from_secs(10)).run(&script).unwrap();
+        assert!(!output.success);
+        assert_eq!(output.stdout, "$(false) \"x\"");
+        assert_eq!(output.stderr, "oops\n");
+    }
+
+    /// The real `osascript`, with a script that talks to no application.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn osascript_hands_arguments_over_unchanged() {
+        let source = "on run argv\nreturn (item 1 of argv) & linefeed & (item 2 of argv)\nend run\n";
+        let args = ["BurstHunter \u{2013} x", "\" & (do shell script \"false\") & \""];
+        let script = Script::new(source, args.map(str::to_owned).to_vec());
+        let output = Osascript::find().unwrap().run(&script).unwrap();
+        assert!(output.success, "{}", output.stderr);
+        assert_eq!(output.stdout, format!("{}\n{}\n", args[0], args[1]));
+    }
+
+    #[test]
+    fn gives_up_on_a_script_that_takes_too_long() {
+        let script = Script::new("exec sleep 30", Vec::new());
+        let started = Instant::now();
+        let error = shell(Duration::from_millis(100)).run(&script).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::TimedOut);
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+}

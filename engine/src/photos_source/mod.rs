@@ -24,6 +24,7 @@ use crate::scan::is_photos_library;
 pub use schema::AssetTable;
 #[cfg(feature = "fixtures")]
 pub(crate) use schema::CORE_DATA_EPOCH_SECS;
+pub(crate) use schema::is_uuid;
 
 /// The database, relative to the library.
 pub const DATABASE: &str = "database/Photos.sqlite";

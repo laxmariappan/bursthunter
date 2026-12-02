@@ -31,3 +31,17 @@ For what automated tests cannot check. Run from the repository root. Output may 
 4. Run it again while Photos is open and importing: it succeeds, or says the database kept changing.
 5. `ls .bursthunter-data/photos-cache` is empty, and Photos still opens the library normally.
 6. Remove Full Disk Access, restart the terminal, run step 1: it says it is not allowed to read the library.
+
+## Photos albums (T2.3, unverified)
+These change albums in the library Photos has open; no photo is moved or deleted. Use two or three unimportant photos, or a test library. Do not share the ids printed.
+
+```sh
+S=engine/src/photos_albums/scripts
+```
+1. Select one photo in Photos, then `osascript -e 'tell application "Photos" to id of item 1 of (get selection)'`. macOS asks to let the terminal control Photos: allow. The id has the form `<UUID>/L0/001`.
+2. `osascript $S/create_album.applescript "BurstHunter – Review test"` prints an album id and the name. Run it again: the second name ends in ` (2)`. Keep both ids.
+3. `osascript $S/add_items.applescript '<first album id>' '<UUID of step 1, without /L0/001>' 00000000-0000-4000-8000-000000000000` prints only the zero UUID, and the photo is in the album. (A failure with another error number means unknown items are not reported as -1728.)
+4. By hand, make your own album with exactly the first album's name. `osascript $S/delete_album.applescript '<first album id>'` prints `deleted` without asking anything; your album and the photo are still there. Run it again: `gone`.
+5. Rename the second album to `Mine`, then delete it with its id: `renamed`, and it stays. Name it back, move it into a folder, delete again: `deleted` (not `gone`).
+6. In System Settings → Privacy & Security → Automation, switch Photos off for the terminal, then repeat step 2: the error ends in `(-1743)`. Switch it back on.
+7. Once the app can apply: apply more than 200 rejects, check the count in the album, then undo: both albums are gone, the photo count of the library is unchanged.
