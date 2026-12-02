@@ -97,6 +97,11 @@ impl Header {
         }
     }
 
+    /// For pixels that come from a converted copy: its orientation, with the original's capture time.
+    pub(crate) fn take_orientation(&mut self, copy: &Self) {
+        self.orientation = copy.orientation;
+    }
+
     /// Combines the EXIF values with the file's mtime and the dimensions of the pixels as stored.
     pub(crate) fn describe(self, modified: SystemTime, (width, height): (u32, u32)) -> PhotoMeta {
         let sideways = matches!(

@@ -14,3 +14,4 @@ Append-only. Format: `YYYY-MM-DD HH:MM T#.# done|failed|blocked: one line`
 2026-12-02 15:38 T1.3 done: meta module: EXIF DateTimeOriginal (UTC ms) with mtime fallback, oriented width/height
 2026-12-02 15:44 T1.4 done: analyze module: dHash, Laplacian sharpness, exposure penalty, SHA-256; blurred<sharp for all sigma
 2026-12-02 15:48 T1.5 done: group module: bursts + duplicates + keeper; fixtures match expected.json exactly
+2026-12-02 15:53 T1.6 done: thumbs module: 400px EXIF-stripped JPEG cache by content hash; HEIC via sips (S1)

@@ -137,3 +137,10 @@ Set up in T0.4, following the bundled `database.md`:
 (filled by T2.1: tables/columns used, macOS version, verified or unverified)
 
 ## Other
+
+## Thumbnails and HEIC (T1.6, S1)
+- `thumbs::ThumbCache::open(dir, library)` refuses a `dir` inside that library (compared by device and inode) or inside any `*.photoslibrary`. Open one per library.
+- Files: `<sha256>.jpg` (400px longest edge, no upscaling, upright, quality 82, transparency on white, no EXIF; only an RGB ICC profile is kept so Display P3 photos keep their colours). Temp file plus rename, no fsync: an entry that does not start and end like a JPEG is made again.
+- `analyze::Options::thumbnails` makes them from the analysis decode. A thumbnail failure does not fail the analysis (`Progress::thumbnail_error`). `ThumbCache::thumbnail` makes missing ones, and refuses a photo whose bytes no longer match the hash.
+- HEIC: `cache.with_converter(Arc::new(convert::Sips::find()?))` converts to `<sha256>.converted.jpg` (keeps EXIF; may be served as the full view). `Analysis` keeps the original's hash, stamp and capture time. Without a converter: `AnalyzeError::Unsupported`. The caller must pass `ScanReport::heic` paths to analysis as well.
+- `sips` exits 0 for a missing input, so its output is always checked.

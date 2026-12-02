@@ -2,9 +2,10 @@
 
 use std::fs;
 use std::io::{ErrorKind, Write};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use super::FixtureError;
+use crate::paths;
 use crate::scan::is_photos_library;
 
 const MARKER_FILE: &str = ".bursthunter-fixtures";
@@ -73,6 +74,7 @@ pub(super) fn io(path: &Path) -> impl FnOnce(std::io::Error) -> FixtureError {
 
 /// The physical location of `out`, or an error if nothing may be written there.
 fn check(out: &Path, home: Option<&Path>) -> Result<PathBuf, FixtureError> {
+    let resolve = |path: &Path| paths::resolve(path).map_err(|(at, source)| io(&at)(source));
     let resolved = resolve(out)?;
     let forbidden = |reason| FixtureError::ForbiddenDestination {
         path: resolved.clone(),
@@ -88,29 +90,6 @@ fn check(out: &Path, home: Option<&Path>) -> Result<PathBuf, FixtureError> {
     // Compared without case: the default macOS file system ignores it.
     if lowercase_parts(&resolved).starts_with(&lowercase_parts(&pictures)) {
         return Err(forbidden("it is inside ~/Pictures"));
-    }
-    Ok(resolved)
-}
-
-/// Makes `path` absolute and follows symlinks and `..` in the part that already exists.
-fn resolve(path: &Path) -> Result<PathBuf, FixtureError> {
-    let absolute = std::path::absolute(path).map_err(io(path))?;
-    let mut resolved = PathBuf::new();
-    for component in absolute.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                resolved.pop();
-            }
-            other => {
-                resolved.push(other);
-                match fs::symlink_metadata(&resolved) {
-                    Ok(_) => resolved = fs::canonicalize(&resolved).map_err(io(&resolved))?,
-                    Err(error) if error.kind() == ErrorKind::NotFound => {}
-                    Err(error) => return Err(io(&resolved)(error)),
-                }
-            }
-        }
     }
     Ok(resolved)
 }

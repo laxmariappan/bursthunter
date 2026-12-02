@@ -1,4 +1,5 @@
-//! Decodes photos and measures them: fingerprints (PRD F4), sharpness and exposure (PRD F5). Read-only.
+//! Decodes photos and measures them: fingerprints (PRD F4), sharpness and exposure (PRD F5). Photos are only
+//! read; with [`Options::thumbnails`] set, thumbnails are written to that cache from the same decode.
 //!
 //! Everything is measured on a grayscale copy whose longest edge is [`ANALYSIS_EDGE`] pixels, turned upright.
 //! Smaller photos are scaled *up* to it: at their own size they pack more edges into each pixel, so a thumbnail
@@ -13,15 +14,18 @@ use std::io::{self, Cursor, Read};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
+use std::time::SystemTime;
 
 use image::imageops::FilterType;
 use image::{DynamicImage, GrayImage, ImageDecoder, ImageError, ImageReader, Limits};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use crate::convert;
 use crate::hash::{ContentHash, PerceptualHash};
-use crate::meta::{Header, TimeSource};
+use crate::meta::{Header, PhotoMeta, TimeSource};
 use crate::scan::FileStamp;
+use crate::thumbs::{ThumbCache, ThumbError};
 use crate::time::unix_nanos;
 
 /// Longest edge, in pixels, of the image that is measured.
@@ -33,7 +37,7 @@ const MAX_EDGE: u32 = 65_535;
 const MAX_DEFAULT_WORKERS: usize = 8;
 
 /// Limits on resources. The defaults suit photos up to 200 megapixels.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct Options {
     /// Photos decoded at the same time by [`analyze_batch`]; 0 means one per CPU core, at most 8. Memory use
     /// grows with this: allow about 8 bytes per pixel per worker (400 MB for a 48 megapixel photo).
@@ -42,6 +46,9 @@ pub struct Options {
     pub max_pixels: u64,
     /// Larger files are refused without being read.
     pub max_file_bytes: u64,
+    /// Where to write each analysed photo's thumbnail, if it is not there yet. Open the cache for the library
+    /// being analysed. HEIC photos can only be read if this cache has a converter.
+    pub thumbnails: Option<ThumbCache>,
 }
 
 impl Default for Options {
@@ -50,6 +57,7 @@ impl Default for Options {
             workers: 0,
             max_pixels: 250_000_000,
             max_file_bytes: 512 * 1024 * 1024,
+            thumbnails: None,
         }
     }
 }
@@ -86,6 +94,11 @@ pub enum AnalyzeError {
     Image { path: PathBuf, source: ImageError },
     #[error("{path} is too large to analyse: {reason}")]
     TooLarge { path: PathBuf, reason: String },
+    /// A HEIC photo and no converter (PRD S1).
+    #[error("{0} is a HEIC photo, which cannot be read on this system")]
+    Unsupported(PathBuf),
+    #[error("cannot convert {path} to JPEG: {source}")]
+    Convert { path: PathBuf, source: io::Error },
     /// A bug in a decoder, contained so that the other photos are still analysed.
     #[error("analysing {0} crashed")]
     Panicked(PathBuf),
@@ -95,8 +108,11 @@ impl AnalyzeError {
     /// The photo concerned.
     pub fn path(&self) -> &Path {
         match self {
-            Self::Io { path, .. } | Self::Image { path, .. } | Self::TooLarge { path, .. } => path,
-            Self::NotAFile(path) | Self::Panicked(path) => path,
+            Self::Io { path, .. }
+            | Self::Image { path, .. }
+            | Self::TooLarge { path, .. }
+            | Self::Convert { path, .. } => path,
+            Self::NotAFile(path) | Self::Unsupported(path) | Self::Panicked(path) => path,
         }
     }
 }
@@ -117,11 +133,13 @@ pub struct Progress<'a> {
     /// Position of this photo in the input.
     pub index: usize,
     pub outcome: &'a Result<Analysis, AnalyzeError>,
+    /// Why the photo was analysed but its thumbnail not stored. [`ThumbCache::thumbnail`] can try again.
+    pub thumbnail_error: Option<&'a ThumbError>,
 }
 
 /// Analyses one photo. The format is taken from the content, not the file name.
 pub fn analyze_file(path: &Path, options: &Options) -> Result<Analysis, AnalyzeError> {
-    contain_panic(path, || measure(path, options))
+    contain_panic(path, || measure(path, options)).map(|(analysis, _)| analysis)
 }
 
 /// Analyses many photos in parallel. The outcomes are in the order of `paths`; one failing does not affect
@@ -149,7 +167,11 @@ pub fn analyze_batch<P: AsRef<Path> + Sync>(
             // Photos are big units of work: hand them out one by one.
             .with_max_len(1)
             .map(|(index, path)| {
-                let outcome = analyze_file(path.as_ref(), options);
+                let path = path.as_ref();
+                let (outcome, thumbnail_error) = match contain_panic(path, || measure(path, options)) {
+                    Ok((analysis, thumbnail_error)) => (Ok(analysis), thumbnail_error),
+                    Err(error) => (Err(error), None),
+                };
                 let mut guard = report.lock().unwrap_or_else(PoisonError::into_inner);
                 let (done, on_progress) = &mut *guard;
                 *done += 1;
@@ -158,6 +180,7 @@ pub fn analyze_batch<P: AsRef<Path> + Sync>(
                     total,
                     index,
                     outcome: &outcome,
+                    thumbnail_error: thumbnail_error.as_ref(),
                 });
                 drop(guard);
                 outcome
@@ -166,29 +189,99 @@ pub fn analyze_batch<P: AsRef<Path> + Sync>(
     }))
 }
 
-fn contain_panic<T>(path: &Path, work: impl FnOnce() -> Result<T, AnalyzeError>) -> Result<T, AnalyzeError> {
+pub(crate) fn contain_panic<T, E: From<AnalyzeError>>(
+    path: &Path,
+    work: impl FnOnce() -> Result<T, E>,
+) -> Result<T, E> {
     // Nothing the closure touches is used again after a panic.
-    panic::catch_unwind(AssertUnwindSafe(work)).unwrap_or_else(|_| Err(AnalyzeError::Panicked(path.to_path_buf())))
+    panic::catch_unwind(AssertUnwindSafe(work))
+        .unwrap_or_else(|_| Err(AnalyzeError::Panicked(path.to_path_buf()).into()))
 }
 
-fn measure(path: &Path, options: &Options) -> Result<Analysis, AnalyzeError> {
-    let (bytes, stamp, modified) = read_file(path, options.max_file_bytes)?;
-    let content_hash = ContentHash::of(&bytes);
-    let header = Header::read(&mut Cursor::new(bytes.as_slice()));
+/// A photo file as it was read.
+pub(crate) struct Photo {
+    bytes: Vec<u8>,
+    pub(crate) stamp: FileStamp,
+    modified: SystemTime,
+    pub(crate) content_hash: ContentHash,
+}
 
-    let decoder = open_decoder(path, bytes, options.max_pixels)?;
-    let stored = decoder.dimensions();
-    let meta = header.describe(modified, stored);
-    let full = DynamicImage::from_decoder(decoder).map_err(|source| image_error(path, source))?;
+impl Photo {
+    pub(crate) fn read(path: &Path, options: &Options) -> Result<Self, AnalyzeError> {
+        let (bytes, stamp, modified) = read_file(path, options.max_file_bytes)?;
+        let content_hash = ContentHash::of(&bytes);
+        Ok(Self {
+            bytes,
+            stamp,
+            modified,
+            content_hash,
+        })
+    }
+
+    /// Decodes the pixels, going through a JPEG in `cache` for HEIC. Capture time is always the original's.
+    pub(crate) fn decode(
+        self,
+        path: &Path,
+        options: &Options,
+        cache: Option<&ThumbCache>,
+    ) -> Result<Decoded, AnalyzeError> {
+        let mut header = Header::read(&mut Cursor::new(self.bytes.as_slice()));
+        let bytes = if convert::is_heif(&self.bytes) {
+            let unsupported = || AnalyzeError::Unsupported(path.to_path_buf());
+            let converted = cache
+                .ok_or_else(unsupported)?
+                .convert(path, self.content_hash)
+                .ok_or_else(unsupported)?
+                .map_err(|source| AnalyzeError::Convert {
+                    path: path.to_path_buf(),
+                    source,
+                })?;
+            let (bytes, ..) = read_file(&converted, options.max_file_bytes)?;
+            // The converter decides whether the pixels it wrote still need turning.
+            header.take_orientation(&Header::read(&mut Cursor::new(bytes.as_slice())));
+            bytes
+        } else {
+            self.bytes
+        };
+
+        let mut decoder = open_decoder(path, bytes, options.max_pixels)?;
+        let meta = header.describe(self.modified, decoder.dimensions());
+        // A broken profile is no reason to refuse the photo.
+        let icc_profile = decoder.icc_profile().unwrap_or_default();
+        let pixels = DynamicImage::from_decoder(decoder).map_err(|source| image_error(path, source))?;
+        Ok(Decoded {
+            pixels,
+            meta,
+            icc_profile,
+        })
+    }
+}
+
+/// The pixels of a photo, as stored: `meta.orientation` is not applied yet.
+pub(crate) struct Decoded {
+    pub(crate) pixels: DynamicImage,
+    pub(crate) meta: PhotoMeta,
+    pub(crate) icc_profile: Option<Vec<u8>>,
+}
+
+fn measure(path: &Path, options: &Options) -> Result<(Analysis, Option<ThumbError>), AnalyzeError> {
+    let photo = Photo::read(path, options)?;
+    let (stamp, content_hash) = (photo.stamp, photo.content_hash);
+    let cache = options.thumbnails.as_ref();
+    let decoded = photo.decode(path, options, cache)?;
+    let thumbnail_error = cache
+        .filter(|cache| cache.get(content_hash).is_none())
+        .and_then(|cache| cache.store(content_hash, &decoded).err());
+    let Decoded { pixels, meta, .. } = decoded;
 
     // Gray first and turn last: both are far cheaper that way round, with the same result.
-    let gray = DynamicImage::ImageLuma8(full.into_luma8());
+    let gray = DynamicImage::ImageLuma8(pixels.into_luma8());
     let mut small = gray.resize(ANALYSIS_EDGE, ANALYSIS_EDGE, FilterType::Triangle);
     drop(gray);
     small.apply_orientation(meta.orientation);
     let small = small.into_luma8();
 
-    Ok(Analysis {
+    let analysis = Analysis {
         stamp,
         content_hash,
         captured_at_ms: meta.captured_at_ms,
@@ -198,10 +291,11 @@ fn measure(path: &Path, options: &Options) -> Result<Analysis, AnalyzeError> {
         phash: PerceptualHash::of(&small),
         sharpness: laplacian_variance(&small),
         exposure_penalty: clipped_share(&small),
-    })
+    };
+    Ok((analysis, thumbnail_error))
 }
 
-fn read_file(path: &Path, max_bytes: u64) -> Result<(Vec<u8>, FileStamp, std::time::SystemTime), AnalyzeError> {
+fn read_file(path: &Path, max_bytes: u64) -> Result<(Vec<u8>, FileStamp, SystemTime), AnalyzeError> {
     let io_error = |source| AnalyzeError::Io {
         path: path.to_path_buf(),
         source,
@@ -313,7 +407,7 @@ mod tests {
 
     #[test]
     fn a_panic_becomes_a_result_for_that_photo() {
-        let outcome: Result<(), _> = contain_panic(Path::new("a.jpg"), || panic!("decoder bug"));
+        let outcome: Result<(), AnalyzeError> = contain_panic(Path::new("a.jpg"), || panic!("decoder bug"));
         assert!(matches!(outcome, Err(AnalyzeError::Panicked(path)) if path == Path::new("a.jpg")));
     }
 
