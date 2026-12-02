@@ -19,9 +19,36 @@ thiserror = "2"
 tokio = { version = "1", features = ["fs", "io-util", "macros"] }
 tracing = "0.1"
 
+[dev-dependencies]
+# Generated test photos. Never real ones.
+bursthunter-engine = { path = "../engine", features = ["fixtures"] }
+tempfile = "3"
+
 # Line tables keep panic and backtrace locations while making builds faster and binaries smaller.
 [profile.dev]
 debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+
+# Dev scans are unusably slow without optimised pixel loops, in the engine and in its decoders.
+[profile.dev.package.bursthunter-engine]
+opt-level = 2
+
+[profile.dev.package.image]
+opt-level = 2
+
+[profile.dev.package.zune-jpeg]
+opt-level = 2
+
+[profile.dev.package.zune-core]
+opt-level = 2
+
+[profile.dev.package.png]
+opt-level = 2
+
+[profile.dev.package.image-webp]
+opt-level = 2
+
+[profile.dev.package.sha2]
+opt-level = 2

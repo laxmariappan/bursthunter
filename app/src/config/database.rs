@@ -13,9 +13,13 @@ fn database(env: &Env) -> Database {
         ..Database::default()
     };
 
-    database
-        .add_connection("sqlite", ConnectionConfig::new(DEFAULT_URL))
-        .apply_env(env);
+    // The web server and the queue worker share one file: WAL lets reads carry on during a write, and a
+    // second writer waits its turn instead of failing.
+    let sqlite = ConnectionConfig::new(DEFAULT_URL)
+        .initialize("PRAGMA busy_timeout = 15000")
+        .initialize("PRAGMA journal_mode = WAL");
+
+    database.add_connection("sqlite", sqlite).apply_env(env);
 
     database
 }

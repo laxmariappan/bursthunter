@@ -130,6 +130,19 @@ Set up in T0.4, following the bundled `database.md`:
 - Removed the OTLP/Sentry examples and cloud service keys from `.env.example`; mail and SMS use `log`.
 - Deleted the skeleton's `app/.github/workflows/ci.yml` (inert in a subfolder, and assumed PostgreSQL).
 
+## App data model (T3.1)
+Models in `app/src/models/` (`Library`, `Photo`, `Group`, `Batch`, each with a factory). The CLI only generates migrations (`make:migration`); models are written by hand as `models.md` shows.
+
+- `photos` is unique on `(library_id, source_key)`: `Item::key`. `libraries.path` is unique; store it canonical.
+- Names that differ from PRD §6: `mtime_nanos`, `captured_at_ms`. `score` is null outside a group.
+- Scan writes go through the fill struct `ScannedPhoto::new(&item, &analysis)`, which leaves group, score, decision and batch alone. `Photo::change_stamp()` rebuilds the engine's `ChangeStamp` for a re-scan and `Photo::analysis()` its `Analysis` for regrouping. The asset's capture date is not stored twice: it is `captured_at_ms` when `time_source` is `asset`.
+- Library counts: `not_downloaded_count`, `hidden_count`, `unsupported_count`, `problem_count` (T4.1: unreadable entries plus failed photos other than unsupported ones).
+- Batches: `status` is `applying` (insert before the first move or album), `applied`, `partial` (apply or undo incomplete; still undoable) or `undone` (with `undone_at`). Folder: `manifest_path`. Photos: `albums`, JSON of the engine's `CreatedAlbum`; call `Batch::record_album` before adding to it (the engine's `record` callback is synchronous: T4.4 bridges it).
+- Cascades: deleting a library removes its photos, groups and batches. Deleting a group, batch or best photo only nulls the references (regrouping must also reset `decision` and `score`). No model has delete hooks: rows never touch files.
+- SQLite: every connection sets `busy_timeout = 15000` and `journal_mode = WAL` (`database.md`, "Driver options"; `initialize`). Foreign keys are on by SQLx's default. `synchronous` stays at FULL so a recorded batch survives a power cut.
+- T4.x: a transaction that reads and then writes can fail with `SQLITE_BUSY` at once, whatever the timeout. Use `db::transaction_with_attempts`.
+- `app/Cargo.toml` builds the engine and its decoder crates with `opt-level = 2` in dev (not timed).
+
 ## Progress transport
 (filled by T4.5: broadcasting or polling, and why)
 

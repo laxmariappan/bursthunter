@@ -40,7 +40,7 @@ Repo layout target:
 - [x] **T2.5** Write `docs/MANUAL_TESTS.md`: step-by-step checks Lax runs on his real Mac (Full Disk Access, Automation prompt, album appears, undo removes album). Owner: `photos`. Verify: file exists.
 
 ## M3: App data layer
-- [ ] **T3.1** Migrations + models for libraries, photos, groups, batches (PRD §6). Follow Laravel Rust conventions from the bundled docs. Owner: `backend`. Verify: `laravel migrate` fresh succeeds; model tests pass.
+- [x] **T3.1** Migrations + models for libraries, photos, groups, batches (PRD §6). Follow Laravel Rust conventions from the bundled docs. Owner: `backend`. Verify: `laravel migrate` fresh succeeds; model tests pass.
 - [ ] **T3.2** App data dir: `.bursthunter-data/` in dev; OS app-data dir in release. Thumbnail cache + Photos DB copies live here. Owner: `backend`. Verify: test.
 
 ## M4: Jobs and HTTP
