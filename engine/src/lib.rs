@@ -3,4 +3,6 @@
 
 #[cfg(feature = "fixtures")]
 pub mod fixtures;
+pub mod meta;
 pub mod scan;
+mod time;

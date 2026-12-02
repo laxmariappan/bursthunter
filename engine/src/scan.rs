@@ -4,7 +4,9 @@ use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
+
+use crate::time::unix_nanos;
 
 /// Name of the folder inside a library that receives rejected photos. Never scanned.
 pub const REVIEW_DIR: &str = "_bursthunter_review";
@@ -23,11 +25,7 @@ pub struct FileEntry {
 impl FileEntry {
     /// `mtime` as nanoseconds since the Unix epoch: the value to store and compare on a re-scan.
     pub fn mtime_nanos(&self) -> i64 {
-        let nanos = |span: std::time::Duration| i64::try_from(span.as_nanos()).unwrap_or(i64::MAX);
-        match self.mtime.duration_since(UNIX_EPOCH) {
-            Ok(after) => nanos(after),
-            Err(before) => -nanos(before.duration()),
-        }
+        unix_nanos(self.mtime)
     }
 }
 

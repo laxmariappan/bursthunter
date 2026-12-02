@@ -82,6 +82,12 @@ Set up in T0.4, following the bundled `database.md`:
 - With plain Laplacian variance at 512px, the resized duplicate scores about 0.65 and the over-exposed frame about 0.7 of the best (Triangle, CatmullRom, Lanczos3). About 20% of the over-exposed pixels clip, under 1% elsewhere.
 - The generator writes only into a missing, empty or self-marked (`.bursthunter-fixtures`) directory, never overwrites a differing file, and refuses `~/Pictures` and `*.photoslibrary`. T2.2's fake library therefore needs its own writer.
 
+## Capture time (T1.3)
+- `meta::read` returns every capture time as an absolute instant (Unix epoch, ms), so EXIF, mtime and Apple Photos dates (Core Data seconds since 2001 UTC: add 978307200 s) compare directly.
+- EXIF with a valid `OffsetTimeOriginal` uses it. Without one, the wall-clock time is read in the machine's local zone (`jiff`, system zone; daylight-saving gaps and folds resolved per RFC 5545). Reading it as UTC would shift it hours away from mtimes and Photos dates. Photos taken in another zone without an offset tag shift as a whole, so burst gaps are unaffected.
+- Blank, zeroed, impossible or pre-1900 `DateTimeOriginal` falls back to mtime. No other EXIF date tag is used.
+- Width and height are as displayed (EXIF orientation applied). Decoders do not rotate: T1.4 and T1.6 must apply `PhotoMeta::orientation`.
+
 ## Host header allowlist (M0 QA)
 - `ensure_loopback_host` (`app/src/http/middleware/loopback_host.rs`) is prepended to the global middleware: any `Host` other than `127.0.0.1`, `localhost` or `[::1]`, with an optional port, or a missing one, gets `400`. It guards against DNS rebinding.
 - The framework's `TrustHosts` is removed: it checks nothing in `local`/`testing`, and in production would refuse `localhost`.

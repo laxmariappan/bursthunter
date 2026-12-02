@@ -17,6 +17,10 @@ use serde::{Deserialize, Serialize};
 
 use destination::{Destination, io};
 
+/// `Exif` fixtures carry `DateTimeOriginal` with `SubSecTimeOriginal` and offset `+00:00`, and a deliberately
+/// wrong mtime. `Mtime` fixtures have no EXIF; their mtime is the capture time.
+pub use crate::meta::TimeSource;
+
 /// Name of the ground-truth file written at the fixture root.
 pub const EXPECTED_FILE: &str = "expected.json";
 
@@ -82,16 +86,6 @@ pub struct ExpectedFile {
     pub time_source: TimeSource,
     pub width: u32,
     pub height: u32,
-}
-
-/// Where a photo's capture time is stored.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TimeSource {
-    /// `DateTimeOriginal` with `SubSecTimeOriginal`, offset `+00:00`. The file mtime is deliberately wrong.
-    Exif,
-    /// No EXIF; the file mtime is the capture time.
-    Mtime,
 }
 
 /// A group the engine must find.
