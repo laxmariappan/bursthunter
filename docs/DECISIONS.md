@@ -64,6 +64,24 @@ Set up in T0.4, following the bundled `database.md`:
 ## Engine crate (T0.6)
 `engine/` (`bursthunter-engine`) is a standalone, framework-free library; the app is not a workspace, so it is a path dependency (`../engine`) with its own `Cargo.lock` and `target/`. Non-test builds deny `clippy::unwrap_used` and `clippy::expect_used` (attribute in `lib.rs`).
 
+## Fixtures (T1.1)
+`cargo run --manifest-path engine/Cargo.toml --example make_fixtures -- .bursthunter-data/fixtures/default`. Tests call `bursthunter_engine::fixtures::generate` (feature `fixtures`, always on for the engine's tests and examples; the app can enable it in its `[dev-dependencies]`). Engine dependencies are optional under that feature for now: T1.2+ makes the ones core modules use regular.
+
+25 photos, 960x720 unless noted, 5 groups and 5 singles. `expected.json` is the `fixtures::Expected` type.
+
+| Set | `kind` | Time from | Content | `best` |
+|---|---|---|---|---|
+| `burst_a`, `burst_b`, `burst_c` | burst | EXIF, mtime, EXIF | 5 frames 0.5 s apart: sharp + Gaussian σ 1-4, sharp one at a different position in each | `sharp` |
+| `exposure` | burst | EXIF | own scene, 2 frames 0.5 s apart: `over_exposed` (first) and `normal`. Kept out of the bursts so they stay 5 | `normal` |
+| `duplicates` | duplicate | mtime, days apart | one group of 3: `original`, byte-identical `exact_copy` (together the "2 exact duplicates"), `resized` (640x480, JPEG q70) | `original` |
+| `singles` (5) | none | EXIF and mtime; jpg, png, webp, jpeg, JPG | `single_1` is 2.5 s after burst A; `single_2`/`single_3` are 1 s apart with different content | |
+
+- Ties (the exact copy) break by earlier capture time, then smaller `rel_path` (T1.5).
+- EXIF files carry `DateTimeOriginal`, `SubSecTimeOriginal` and `OffsetTimeOriginal=+00:00`; their mtimes are deliberately wrong. EXIF files are all on 2026-03-14, mtime files at least two days later. Naive EXIF (no offset) is not covered: T1.3 unit-tests it.
+- Validated with 8x8 gradient dHash, on full and 512px images: at most 3 bits apart within a scene, at least 20 across scenes. Thresholds 10 and 4 assume 64 bits, so T1.4 should use 8x8.
+- With plain Laplacian variance at 512px, the resized duplicate scores about 0.65 and the over-exposed frame about 0.7 of the best (Triangle, CatmullRom, Lanczos3). About 20% of the over-exposed pixels clip, under 1% elsewhere.
+- The generator writes only into a missing, empty or self-marked (`.bursthunter-fixtures`) directory, never overwrites a differing file, and refuses `~/Pictures` and `*.photoslibrary`. T2.2's fake library therefore needs its own writer.
+
 ## Host header allowlist (M0 QA)
 - `ensure_loopback_host` (`app/src/http/middleware/loopback_host.rs`) is prepended to the global middleware: any `Host` other than `127.0.0.1`, `localhost` or `[::1]`, with an optional port, or a missing one, gets `400`. It guards against DNS rebinding.
 - The framework's `TrustHosts` is removed: it checks nothing in `local`/`testing`, and in production would refuse `localhost`.

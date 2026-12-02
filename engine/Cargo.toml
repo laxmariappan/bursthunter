@@ -6,4 +6,25 @@ rust-version = "1.99"
 license = "MIT"
 publish = false
 
+[features]
+# Deterministic test-photo generator (`bursthunter_engine::fixtures`). Off in production builds.
+fixtures = ["dep:image", "dep:kamadak-exif", "dep:rayon", "dep:serde", "dep:serde_json", "dep:thiserror"]
+
+# Optional only while the generator is the sole user: make a dependency regular when a core module needs it.
 [dependencies]
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"], optional = true }
+kamadak-exif = { version = "0.6.2", optional = true }
+rayon = { version = "1.12.0", optional = true }
+serde = { version = "1.0.229", features = ["derive"], optional = true }
+serde_json = { version = "1.0.154", optional = true }
+thiserror = { version = "2.0.21", optional = true }
+
+[dev-dependencies]
+# Enables `fixtures` for this crate's own tests and examples.
+bursthunter-engine = { path = ".", features = ["fixtures"] }
+image_hasher = "3.1.1"
+tempfile = "3.27.0"
+
+# Pixel loops are unusably slow without optimisation. Ignored when the app builds this crate.
+[profile.dev]
+opt-level = 2
