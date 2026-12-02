@@ -116,6 +116,11 @@ impl DataDir {
         self.root.join("photos-db")
     }
 
+    /// Locked while a library is being scanned or regrouped. [`prepare`](Self::prepare) comes first.
+    pub fn library_lock(&self, library_id: i64) -> PathBuf {
+        self.root.join(format!("library-{library_id}.lock"))
+    }
+
     pub fn app_key_file(&self) -> PathBuf {
         self.root.join(KEY)
     }

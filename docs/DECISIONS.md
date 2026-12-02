@@ -153,7 +153,24 @@ Models in `app/src/models/` (`Library`, `Photo`, `Group`, `Batch`, each with a f
 - The app calls `photos_source::sweep` when it boots (M2 QA 1).
 - Tests use `app/storage/app/.bursthunter-data` (`src/testing.rs`).
 - Checked with the release binary and a temporary `HOME`: fresh start migrated, `GET /` 200, only `127.0.0.1` listened.
-- Open for T4.1/T6.2: a release run still needs a `queue:work` process beside the server, and starts from `app/` (`public/`, `resources/views/`).
+- Open for T6.2: a release run starts from `app/` (`public/`, `resources/views/`).
+
+## Scan jobs (T4.1)
+Jobs `ScanLibrary` and `RegroupLibrary` (`app/src/jobs/libraries.rs`); logic in `app/src/actions/{scanning,grouping}.rs`. Routes call `start_scan` / `start_regroup`, which return false if the library is already queued or being worked on.
+
+- One at a time per library: an OS lock on `library-<id>.lock` in the data directory (freed by a crash), plus a one-statement claim of the status.
+- Crash: the queue takes the job up again after about a minute (`tries = 3`, then status `error`). A busy library with a free lock and untouched for 10 minutes is `is_stalled` and may be started again; a duplicate job only re-scans.
+- Timeouts: 24 h (scan), 1 h (regroup). The worker's heartbeat keeps a running job reserved, so it is not run twice. The engine cannot be cancelled: its blocking thread keeps the lock until it ends.
+- Failures set `status = error`, `error` (message for the user) and the new `libraries.error_kind` (`permission_denied` is PRD P4).
+- Progress: saved every 20 analysed photos and at the end; `progress_total` counts only new or changed ones.
+- Re-scan decisions: a group with exactly the same photos as before keeps its decisions; any other group gets the automatic pick. A photo whose content changed loses its decision.
+- Moved photos (`moved_batch_id`) keep their row, group, score and decision; what stays behind in their group remains there unless it joins a new group. So a group can have a single photo left: review should list groups with two or more unmoved photos.
+- Sips, when present, is attached to the thumbnail cache of both source kinds.
+
+## Queue worker (T4.1)
+- Serving (`cargo run`, the release binary) starts a child `queue:work --sleep=1` (`app/src/worker.rs`). It holds a pipe to the server and exits when the server is gone, even if killed. It is not restarted if it dies by itself.
+- `laravel dev` / `npm run dev` run their own worker (`development.md`, `queues.md`); `package.json` `dev:server` sets `BURSTHUNTER_WORKER=false`. Not checked live under `laravel dev`; a second worker would be harmless.
+- Checked with the release binary and a temporary `HOME`: the worker started, and was gone after both SIGTERM and SIGKILL of the server.
 
 ## Progress transport
 (filled by T4.5: broadcasting or polling, and why)
@@ -267,5 +284,5 @@ Columns read from that table (all required):
 ## Deferred from M2 QA
 - Done in T3.2: `photos_source::sweep` runs when the app starts (M2 QA 1).
 - T4.4/T5: when `ApplyReport::nothing_found()`, warn that Photos probably has another library open, offer `remove_empty`, and keep the batch undoable (M2 QA 2). A partly unfound apply needs the warning too.
-- T4.1: attach `Sips` to the Photos thumbnail cache, since a HEIC original wins over a JPEG derivative (M2 QA 5).
+- Done in T4.1: `Sips` is attached to the thumbnail cache (M2 QA 5).
 - Fixed in the engine after the review: 1, 3, 4, 6, 7 and the engine side of 2.

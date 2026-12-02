@@ -8,5 +8,5 @@ mod photo;
 
 pub use batch::{Batch, BatchFactory, BatchStatus};
 pub use group::{Group, GroupFactory, GroupKind};
-pub use library::{Library, LibraryFactory, LibraryKind, LibraryStatus};
+pub use library::{Library, LibraryError, LibraryFactory, LibraryKind, LibraryStatus};
 pub use photo::{Decision, FileKind, Photo, PhotoFactory, ScannedPhoto, TimeSource};

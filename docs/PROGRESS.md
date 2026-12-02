@@ -29,3 +29,4 @@ Append-only. Format: `YYYY-MM-DD HH:MM T#.# done|failed|blocked: one line`
 2026-12-02 17:52 T3.1 done: migrations + models for libraries/photos/groups/batches; SQLite WAL + busy timeout; 9 model tests
 2026-12-02 17:55 M2 QA findings applied (stale DB copy sweep, symlinked database refused, timeouts, docs)
 2026-12-02 18:02 T3.2 done: app data dir: .bursthunter-data in dev, OS app-data in release, 0700; release self-migrates, generates APP_KEY
+2026-12-02 18:10 T4.1 done: ScanLibrary + RegroupLibrary jobs, worker spawned by serve; 13 scan tests

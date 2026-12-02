@@ -1,3 +1,5 @@
+use std::sync::atomic::{AtomicU32, Ordering};
+
 use laravel::Application;
 use laravel::foundation::ApplicationBuilder;
 
@@ -7,6 +9,14 @@ pub fn create() -> Application {
 }
 
 pub fn configure() -> ApplicationBuilder {
+    // A data directory per application: test databases run side by side and reuse ids, and so lock files.
+    static APPLICATIONS: AtomicU32 = AtomicU32::new(0);
+    let data = format!(
+        "storage/app/.bursthunter-data/{}-{}",
+        std::process::id(),
+        APPLICATIONS.fetch_add(1, Ordering::Relaxed)
+    );
+
     crate::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
         .with_envs([
@@ -15,7 +25,7 @@ pub fn configure() -> ApplicationBuilder {
             ("BCRYPT_ROUNDS", "4"),
             ("BROADCAST_CONNECTION", "discard"),
             // Never the real data directory, whatever the build or the shell says...
-            ("BURSTHUNTER_DATA_DIR", "storage/app/.bursthunter-data"),
+            ("BURSTHUNTER_DATA_DIR", data.as_str()),
             ("CACHE_STORE", "memory"),
             // Keeps test database copies away from the real data directory...
             ("DATABASE_URL", "sqlite://storage/app/testing.sqlite?mode=rwc"),

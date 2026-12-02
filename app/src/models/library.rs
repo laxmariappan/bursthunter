@@ -23,6 +23,26 @@ pub enum LibraryStatus {
     Error,
 }
 
+impl LibraryStatus {
+    /// Whether a scan or a regroup is queued or running.
+    pub fn is_busy(self) -> bool {
+        matches!(self, Self::Scanning | Self::Grouping)
+    }
+}
+
+/// Why the last scan or regroup failed.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum LibraryError {
+    /// For Apple Photos, usually missing Full Disk Access.
+    PermissionDenied,
+    NotFound,
+    Unsupported,
+    /// Try again later.
+    Busy,
+    Failed,
+}
+
 #[model]
 pub struct Library {
     pub id: i64,
@@ -52,7 +72,9 @@ pub struct Library {
     /// Entries or photos that could not be read.
     #[default]
     pub problem_count: u64,
+    /// A message for the user.
     pub error: Option<String>,
+    pub error_kind: Option<LibraryError>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 

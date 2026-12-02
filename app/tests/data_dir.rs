@@ -162,7 +162,7 @@ async fn tests_never_use_the_real_data_directory(app: Application) {
     let data = app.config().section::<DataDir>().clone();
 
     assert!(data.root().starts_with(env!("CARGO_MANIFEST_DIR")));
-    assert!(data.root().ends_with("storage/app/.bursthunter-data"));
+    assert!(data.root().to_string_lossy().contains("storage/app/.bursthunter-data/"));
     assert!(data.photos_db_cache().is_dir());
 }
 

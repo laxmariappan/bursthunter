@@ -44,7 +44,7 @@ Repo layout target:
 - [x] **T3.2** App data dir: `.bursthunter-data/` in dev; OS app-data dir in release. Thumbnail cache + Photos DB copies live here. Owner: `backend`. Verify: test.
 
 ## M4: Jobs and HTTP
-- [ ] **T4.1** `ScanLibrary` queue job: calls engine, upserts photos, updates progress every N files, then groups, sets status `ready`. Idempotent re-scan. Owner: `backend`. Verify: feature test on fixtures.
+- [x] **T4.1** `ScanLibrary` queue job: calls engine, upserts photos, updates progress every N files, then groups, sets status `ready`. Idempotent re-scan. Owner: `backend`. Verify: feature test on fixtures.
 - [ ] **T4.2** Routes + controllers from PRD §6 with validation. Owner: `backend`. Verify: feature tests per route.
 - [ ] **T4.3** Safe image serving: canonicalize, ensure inside registered library (or Photos originals/derivatives dir, or thumb cache), stream with correct content-type. Owner: `backend`. Verify: tests incl. `../` traversal and symlink escape return 404.
 - [ ] **T4.4** Apply + undo endpoints using engine `apply` (folder) or `photos_albums` (Photos). Owner: `backend`. Verify: feature tests.
