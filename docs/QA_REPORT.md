@@ -332,3 +332,10 @@ public/build/assets/app-Dpt6DmpR.js             345.49 kB │ gzip: 108.10 kB
 
 verify OK
 ```
+
+## T6.1: end-to-end smoke test (2026-12-02, HEAD 7ad6a47 plus `scripts/smoke.sh`)
+
+- `scripts/smoke.sh` passed twice in full (system bash 3.2, then bash 5.3), headless Chrome included; a third run stopped with SIGTERM exited 143 and left no server, worker or temporary folder. `scripts/verify.sh`: exit 0, 307 passed, 2 ignored.
+- Covers add, scan, review JSON against `expected.json`, image bytes, Home and Review rendering, refused stale apply, apply, manifest, undo with SHA-256, mtime and size of every file, loopback-only listener, temporary database only. No product bug found.
+- Not covered: release build (T6.2), Apple Photos, keyboard and clicks. The browser rendering is skipped, with a `SKIP` line, where no Chrome is found.
+- For T6.4, seen in `app serve --help` only, not run: `serve --host <ADDRESS>` replaces the configured `127.0.0.1`. The `Host` check would not stop a network client that sends `Host: 127.0.0.1` (PRD §4.2).

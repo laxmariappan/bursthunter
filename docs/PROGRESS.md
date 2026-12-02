@@ -41,3 +41,4 @@ Append-only. Format: `YYYY-MM-DD HH:MM T#.# done|failed|blocked: one line`
 2026-12-02 21:25 T5.3 done: apply/undo UI with confirm and summaries, Photos copy, P4/P5 help screens; folder round trip checked in headless Chrome
 2026-12-02 21:48 T5.4 done: polish: logo, skeletons, empty states, dark mode, mobile, screenshots; fixed SQLite lock (flaky tests, 500 on contended decision)
 2026-12-02 22:10 M5 done: QA must-fix (stale page could drive Apply) and 4 UI findings fixed; 307 tests pass
+2026-12-02 22:16 T6.1 done: smoke.sh end to end exits 0: add, scan, review matches expected.json, apply, undo byte-identical
