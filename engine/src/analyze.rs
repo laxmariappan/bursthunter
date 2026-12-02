@@ -22,7 +22,7 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::convert;
-use crate::hash::{ContentHash, PerceptualHash};
+use crate::hash::{ContentHash, PerceptualHash, Signature};
 use crate::meta::{Header, PhotoMeta, TimeSource};
 use crate::scan::FileStamp;
 use crate::thumbs::{ThumbCache, ThumbError};
@@ -76,6 +76,8 @@ pub struct Analysis {
     /// Height as displayed.
     pub height: u32,
     pub phash: PerceptualHash,
+    /// A closer look than `phash`, for telling copies apart from similar photos.
+    pub signature: Signature,
     /// Variance of the Laplacian; higher is sharper. Only comparable between pictures of the same scene.
     /// Zero if the measured image is less than 3 pixels wide or high.
     pub sharpness: f64,
@@ -289,6 +291,7 @@ fn measure(path: &Path, options: &Options) -> Result<(Analysis, Option<ThumbErro
         width: meta.width,
         height: meta.height,
         phash: PerceptualHash::of(&small),
+        signature: Signature::of(&small),
         sharpness: laplacian_variance(&small),
         exposure_penalty: clipped_share(&small),
     };

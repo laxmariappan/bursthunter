@@ -639,7 +639,7 @@ struct ExFat(PathBuf);
 
 #[cfg(target_os = "macos")]
 impl ExFat {
-    fn mount(image: &Path, at: &Path) -> Self {
+    fn mount(image: &Path, at: &Path, size: &str) -> Self {
         let hdiutil = |args: &[&str], paths: &[&Path]| {
             let output = std::process::Command::new("/usr/bin/hdiutil")
                 .args(args)
@@ -649,7 +649,7 @@ impl ExFat {
             assert!(output.status.success(), "{output:?}");
         };
         hdiutil(
-            &["create", "-size", "20m", "-fs", "ExFAT", "-volname", "BHTEST"],
+            &["create", "-size", size, "-fs", "ExFAT", "-volname", "BHTEST"],
             &[image],
         );
         fs::create_dir_all(at).unwrap();
@@ -676,7 +676,7 @@ fn round_trips_on_exfat_and_across_devices() {
     for card_is_the_library in [true, false] {
         let lib = library();
         let card = lib.root.join("card");
-        let _mounted = ExFat::mount(&lib.tmp.path().join("card.dmg"), &card);
+        let _mounted = ExFat::mount(&lib.tmp.path().join("card.dmg"), &card, "20m");
         let root = if card_is_the_library { &card } else { &lib.root };
         let prefix = if card_is_the_library { "" } else { "card/" };
         let path = root.join(format!("{prefix}trip/a.png"));
@@ -710,4 +710,156 @@ fn round_trips_on_exfat_and_across_devices() {
         assert_eq!(restored.content_hash, reject.content_hash);
         assert_eq!(restored.stamp, reject.stamp);
     }
+}
+
+/// A batch folder named like a Photos library: nothing may be moved out of it.
+#[test]
+fn undo_refuses_a_batch_folder_named_like_a_photos_library() {
+    let lib = library();
+    let manifest = applied(&lib);
+    let old = batch_name(&manifest);
+    let batch = manifest.parent().unwrap();
+    let renamed = batch.with_file_name("X.photoslibrary");
+    fs::rename(batch, &renamed).unwrap();
+    let manifest = renamed.join("manifest.json");
+    let text = fs::read_to_string(&manifest).unwrap().replace(&old, "X.photoslibrary");
+    fs::write(&manifest, text).unwrap();
+    let before = snapshot(&lib.root);
+
+    let outcome = apply::undo(&lib.root, &manifest);
+
+    assert!(matches!(outcome, Err(UndoError::Manifest { .. })), "{outcome:?}");
+    assert_eq!(snapshot(&lib.root), before);
+}
+
+const CHILD_LIBRARY: &str = "BH_TEST_UNDO_LIBRARY";
+const CHILD_MANIFEST: &str = "BH_TEST_UNDO_MANIFEST";
+
+/// Kills a process in the middle of an undo, then undoes again: with exFAT as the library, and with it mounted
+/// inside the library, where moving back means copying.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "mounts disk images and kills a child process; run with --ignored"]
+fn an_undo_killed_on_exfat_can_be_run_again() {
+    if let (Some(root), Some(manifest)) = (std::env::var_os(CHILD_LIBRARY), std::env::var_os(CHILD_MANIFEST)) {
+        apply::undo(Path::new(&root), Path::new(&manifest)).unwrap();
+        return;
+    }
+    for card_is_the_library in [true, false] {
+        killed_undo(card_is_the_library);
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn killed_undo(card_is_the_library: bool) {
+    let tmp = temp_dir();
+    let library = tmp.path().join("library");
+    let card = library.join("card");
+    let _mounted = ExFat::mount(&tmp.path().join("card.dmg"), &card, "300m");
+    let root = if card_is_the_library { &card } else { &library };
+    let prefix = if card_is_the_library { "" } else { "card/" };
+    let content = |name: &str| vec![name.as_bytes()[0]; 80 * 1024 * 1024];
+    let names = ["a.jpg", "b.jpg"];
+    let in_library = |name: &str| format!("{prefix}{name}");
+    let rejects: Vec<Reject> = names
+        .iter()
+        .map(|name| {
+            // `apply` only needs size, mtime and bytes: these are not decodable pictures.
+            let path = card.join(name);
+            fs::write(&path, content(name)).unwrap();
+            let digest: String = Sha256::digest(content(name))
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            let rel_path = PathBuf::from(in_library(name));
+            let found = scan(root).unwrap().files;
+            Reject {
+                stamp: found.iter().find(|f| f.rel_path == rel_path).unwrap().stamp(),
+                rel_path,
+                content_hash: digest.parse().unwrap(),
+            }
+        })
+        .collect();
+    let report = apply::apply(root, &rejects).unwrap();
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    let manifest = report.manifest_path.unwrap();
+    let before = fs::read_dir(&card).unwrap().count();
+
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["an_undo_killed_on_exfat_can_be_run_again", "--exact", "--ignored"])
+        .env(CHILD_LIBRARY, root)
+        .env(CHILD_MANIFEST, &manifest)
+        .spawn()
+        .unwrap();
+    let started = std::time::Instant::now();
+    // Something new, under whatever name, appears as soon as the first photo starts to move back.
+    while fs::read_dir(&card).unwrap().count() == before {
+        assert!(started.elapsed() < Duration::from_secs(60), "undo never started");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+    for entry in fs::read_dir(&card).unwrap().map(Result::unwrap) {
+        let bytes = entry.metadata().unwrap().len();
+        println!("after the kill: {:?}, {bytes} bytes", entry.file_name());
+    }
+
+    for name in names {
+        if let Ok(found) = fs::read(card.join(name)) {
+            assert!(
+                found == content(name),
+                "{name}: a partial file of {} bytes",
+                found.len()
+            );
+        }
+    }
+    let again = apply::undo(root, &manifest).unwrap();
+    assert!(again.failed.is_empty() && again.missing.is_empty(), "{again:?}");
+    for name in names {
+        assert!(fs::read(card.join(name)).unwrap() == content(name), "{name}");
+    }
+    let hidden: Vec<_> = fs::read_dir(&card)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .filter(|n| n.to_string_lossy().starts_with(".bursthunter"))
+        .collect();
+    assert!(hidden.is_empty(), "{hidden:?}");
+}
+
+#[test]
+fn the_batch_is_announced_before_anything_moves() {
+    let lib = library();
+    let rejects = lib.three();
+    let before = snapshot(&lib.root);
+    let mut announced = None;
+
+    let report = apply::apply_recorded(&lib.root, &rejects, |manifest| {
+        let mut now = snapshot(&lib.root);
+        now.retain(|name, _| !name.ends_with("manifest.json"));
+        assert_eq!(now, before);
+        assert!(manifest.is_file());
+        announced = Some(manifest.to_path_buf());
+        Ok(())
+    })
+    .unwrap();
+
+    assert_eq!(report.manifest_path, announced);
+    assert_eq!(report.moved.len(), 3);
+}
+
+#[test]
+fn nothing_moves_if_the_batch_cannot_be_recorded() {
+    let lib = library();
+    let rejects = lib.three();
+    let before = snapshot(&lib.root);
+
+    let outcome = apply::apply_recorded(&lib.root, &rejects, |_| Err(std::io::Error::other("database is gone")));
+
+    let Err(ApplyError::NotRecorded { path, .. }) = outcome else {
+        panic!("{outcome:?}");
+    };
+    assert_eq!(apply::undo(&lib.root, &path).unwrap().in_place.len(), 3);
+    let mut now = snapshot(&lib.root);
+    now.retain(|name, _| !name.ends_with("manifest.json"));
+    assert_eq!(now, before);
 }

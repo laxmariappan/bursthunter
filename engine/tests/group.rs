@@ -9,6 +9,9 @@ use bursthunter_engine::fixtures::{self, ExpectedGroup};
 use bursthunter_engine::group::{Candidate, Decision, Group, GroupKind, Settings, group};
 use bursthunter_engine::scan::scan;
 use common::temp_dir;
+use image::codecs::jpeg::JpegEncoder;
+use image::imageops::FilterType;
+use image::{DynamicImage, Rgb, RgbImage};
 
 /// A hash with 32 bits set; flipping its low bits gives hashes at a chosen distance.
 const SCENE: u64 = 0x0f0f_0f0f_0f0f_0f0f;
@@ -28,6 +31,8 @@ struct Shot {
     sharpness: f64,
     penalty: f64,
     size: (u32, u32),
+    /// Gray level of every cell of the signature.
+    look: u8,
 }
 
 /// Every shot has its own content unless `content` is overridden.
@@ -43,6 +48,7 @@ fn shot(path: &'static str, at_ms: i64, hash: u64) -> Shot {
         sharpness: 100.0,
         penalty: 0.0,
         size: (4000, 3000),
+        look: 100,
     }
 }
 
@@ -53,6 +59,8 @@ fn candidate(shot: &Shot) -> Candidate<'static> {
         width: shot.size.0,
         height: shot.size.1,
         phash: format!("{:016x}", shot.hash).parse().unwrap(),
+        // Leaked: a few kilobytes per test.
+        signature: Box::leak(Box::new(format!("{:02x}", shot.look).repeat(1024).parse().unwrap())),
         content_hash: format!("{:064x}", shot.content).parse().unwrap(),
         sharpness: shot.sharpness,
         exposure_penalty: shot.penalty,
@@ -430,4 +438,130 @@ fn a_large_library_is_grouped_quickly() {
     assert!(group(&candidates, &strict).is_empty());
     println!("20000 unrelated photos at one instant: {:?}", started.elapsed());
     assert!(started.elapsed().as_secs() < 20);
+}
+
+/// One backdrop (evenly lit wall, striped floor) with a small subject.
+fn room(subject_x: u32) -> DynamicImage {
+    DynamicImage::ImageRgb8(RgbImage::from_fn(960, 720, |x, y| {
+        let subject = x.abs_diff(subject_x) < 35 && y.abs_diff(430) < 45;
+        let level = if subject {
+            230
+        } else if y > 520 {
+            40 + ((x / 120) % 2) as u8 * 50
+        } else {
+            90 + (x / 8) as u8
+        };
+        Rgb([level, level, level])
+    }))
+}
+
+fn save_jpeg(picture: &DynamicImage, path: &Path, quality: u8) {
+    let file = std::fs::File::create(path).unwrap();
+    picture
+        .write_with_encoder(JpegEncoder::new_with_quality(file, quality))
+        .unwrap();
+}
+
+/// Groups pictures as if each had been taken a day after the one before.
+fn days_apart(pictures: &[DynamicImage]) -> Vec<Group> {
+    let tmp = temp_dir();
+    let names: Vec<PathBuf> = (0..pictures.len()).map(|i| format!("{i}.jpg").into()).collect();
+    let analyses: Vec<Analysis> = pictures
+        .iter()
+        .zip(&names)
+        .map(|(picture, name)| {
+            let path = tmp.path().join(name);
+            save_jpeg(picture, &path, 90);
+            analyze::analyze_file(&path, &Options::default()).unwrap()
+        })
+        .collect();
+    let candidates: Vec<Candidate> = names
+        .iter()
+        .zip(&analyses)
+        .zip(0..)
+        .map(|((name, analysis), day)| {
+            let mut candidate = Candidate::new(name, analysis);
+            candidate.captured_at_ms = day * 86_400_000;
+            candidate
+        })
+        .collect();
+    group(&candidates, &Settings::default())
+}
+
+#[test]
+fn a_subject_that_moved_in_front_of_the_same_backdrop_is_not_a_duplicate() {
+    assert_eq!(days_apart(&[150, 330, 510, 690, 810].map(room)), []);
+    // Even a small step.
+    assert_eq!(days_apart(&[330, 390].map(room)), []);
+}
+
+#[test]
+fn shrunk_and_recompressed_copies_are_still_duplicates() {
+    let tmp = temp_dir();
+    let original = room(330);
+    let path = tmp.path().join("poor.jpg");
+    save_jpeg(&original.resize(320, 240, FilterType::CatmullRom), &path, 40);
+    let groups = days_apart(&[original, image::open(path).unwrap()]);
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].best, 0);
+}
+
+#[test]
+fn alike_hashes_are_not_enough_for_duplicates() {
+    let mut shots = [shot("a", 0, SCENE), shot("b", 900_000, SCENE)];
+    shots[1].look = 140;
+    assert_eq!(found(&shots), []);
+    // Exact copies need no second look.
+    shots[1].content = shots[0].content;
+    assert_eq!(found(&shots), [duplicate(["a", "b"])]);
+    // Within a burst the hash decides, as before.
+    assert_eq!(found(&[shots[0].clone(), shot("c", 500, SCENE)]), [burst(["a", "c"])]);
+}
+
+#[test]
+fn pictures_of_different_shapes_are_not_duplicates() {
+    let mut shots = [shot("a", 0, SCENE), shot("b", 900_000, SCENE)];
+    for (size, same) in [
+        ((3000, 4000), false),
+        ((4000, 2250), false),
+        ((4000, 2900), false),
+        ((2000, 1500), true),
+        ((640, 481), true),
+    ] {
+        shots[1].size = size;
+        assert_eq!(!found(&shots).is_empty(), same, "{size:?}");
+    }
+}
+
+#[test]
+fn a_later_burst_is_not_merged_if_it_is_not_all_copies_of_the_keeper() {
+    // "b1" starts like "a1", but "b2", of the same burst, is 9 bits from it.
+    let mut shots = [
+        shot("a1", 0, SCENE),
+        shot("a2", 500, SCENE),
+        shot("b1", 8_000_000_000, flipped(4)),
+        shot("b2", 8_000_000_500, flipped(9)),
+    ];
+    assert_eq!(found(&shots), [burst(["a1", "a2"]), burst(["b1", "b2"])]);
+    // Likewise if only a closer look tells them apart.
+    shots[3].hash = flipped(4);
+    shots[3].look = 140;
+    assert_eq!(found(&shots), [burst(["a1", "a2"]), burst(["b1", "b2"])]);
+    shots[3].look = 100;
+    assert_eq!(found(&shots), [burst(["a1", "a2", "b1", "b2"])]);
+}
+
+#[test]
+fn no_duplicate_is_offered_for_rejection_next_to_a_keeper_it_is_unlike() {
+    // "b" and "c" are 4 bits from "a", but 8 from each other; "b" is the sharpest.
+    let mut shots = [
+        shot("a", 0, SCENE),
+        shot("b", 100_000, flipped(4)),
+        shot("c", 200_000, SCENE ^ 0xf0),
+    ];
+    shots[1].sharpness = 200.0;
+    assert_eq!(found(&shots), [duplicate(["a", "b"])]);
+    // The same when the sharp one arrives last and would take over.
+    shots[1].at_ms = 300_000;
+    assert_eq!(found(&shots), [duplicate(["a", "c"])]);
 }

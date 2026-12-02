@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use super::fsops::{Dir, Spot};
 use super::portable;
 use crate::hash::ContentHash;
-use crate::scan::{FileStamp, REVIEW_DIR};
+use crate::scan::{FileStamp, REVIEW_DIR, is_photos_library};
 
 pub(super) const MANIFEST_FILE: &str = "manifest.json";
 const VERSION: u32 = 1;
@@ -122,6 +122,7 @@ pub(super) fn open(real_root: &Path, root: &Dir, path: &Path) -> Result<(Manifes
     let placed = path.file_name().is_some_and(|n| n == MANIFEST_FILE)
         && review_dir.file_name().is_some_and(|n| n == REVIEW_DIR)
         && !batch_name.starts_with('.')
+        && !is_photos_library(batch_name.as_ref())
         && fs::canonicalize(library).is_ok_and(|real| real == real_root);
     if !placed {
         return Err(misplaced());

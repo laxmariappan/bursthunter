@@ -9,15 +9,17 @@
 //!   happened is read from the file system, so a batch cut short at any point can be undone;
 //! - nothing inside a `*.photoslibrary` package is ever touched.
 //!
-//! A move is a rename. Where that is impossible (another volume mounted inside the library) or cannot be made
-//! to refuse an existing destination (e.g. exFAT), a hard link is tried, and failing that the photo is copied
-//! to a new file, synced, read back and compared, and only then removed from its old place. Such a copy keeps
-//! bytes, mtime and permissions, but not extended attributes (Finder tags).
+//! A move is a rename. Where the file system cannot make a rename refuse an existing destination, a hard link is
+//! tried, and without those (exFAT) an empty file claims the name and the photo is renamed over it. Across
+//! devices (another volume mounted inside the library) the photo is copied under a temporary hidden name,
+//! synced, read back and compared, given its real name, and only then removed from its old place. No final name
+//! ever shows part of a photo. Such a copy keeps bytes, permissions, mtime and (on macOS) creation date, but not
+//! extended attributes such as Finder tags.
 
 mod fsops;
 mod manifest;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fmt;
 use std::fs;
@@ -113,6 +115,9 @@ pub enum ApplyError {
     Review { path: PathBuf, source: io::Error },
     #[error("cannot write {path}: {source}")]
     Manifest { path: PathBuf, source: io::Error },
+    /// The caller of [`apply_recorded`] could not note the batch down.
+    #[error("the batch {path} could not be recorded: {source}")]
+    NotRecorded { path: PathBuf, source: io::Error },
 }
 
 /// What [`undo`] did. Paths are relative to the library root, in the order of the manifest.
@@ -155,7 +160,20 @@ fn list(failures: &[Failure]) -> String {
 /// A photo that cannot be moved is reported in [`ApplyReport::failed`] and does not stop the others. Every
 /// reject is read once to check its bytes. Blocks: call it off any async executor.
 pub fn apply(library: &Path, rejects: &[Reject]) -> Result<ApplyReport, ApplyError> {
-    apply_with(library, rejects, &Primitives::SYSTEM)
+    apply_recorded(library, rejects, |_| Ok(()))
+}
+
+/// [`apply`], telling the caller about the batch before anything moves, so that [`undo`] stays possible even if
+/// the process dies half way.
+///
+/// `record` is given the path of the manifest once it is on disk. If it fails, nothing is moved (the batch
+/// folder with its manifest remains). It is not called if there is nothing to move.
+pub fn apply_recorded(
+    library: &Path,
+    rejects: &[Reject],
+    record: impl FnOnce(&Path) -> io::Result<()>,
+) -> Result<ApplyReport, ApplyError> {
+    apply_with(library, rejects, &Primitives::SYSTEM, record)
 }
 
 /// Moves the photos of a batch back to where they were.
@@ -250,7 +268,12 @@ fn portable(rel_path: &Path) -> Result<String, FileError> {
         .ok_or(FileError::UnsafePath("it is not written plainly, or not valid Unicode"))
 }
 
-fn apply_with(library: &Path, rejects: &[Reject], primitives: &Primitives) -> Result<ApplyReport, ApplyError> {
+fn apply_with(
+    library: &Path,
+    rejects: &[Reject],
+    primitives: &Primitives,
+    record: impl FnOnce(&Path) -> io::Result<()>,
+) -> Result<ApplyReport, ApplyError> {
     let (real, root) = open_library(library).map_err(|refusal| match refusal {
         Refusal::Forbidden(reason) => ApplyError::Forbidden {
             path: library.to_path_buf(),
@@ -310,6 +333,10 @@ fn apply_with(library: &Path, rejects: &[Reject], primitives: &Primitives) -> Re
             path: manifest_path.clone(),
             source,
         })?;
+    record(&manifest_path).map_err(|source| ApplyError::NotRecorded {
+        path: manifest_path.clone(),
+        source,
+    })?;
     report.manifest_path = Some(manifest_path);
 
     for photo in planned {
@@ -318,7 +345,7 @@ fn apply_with(library: &Path, rejects: &[Reject], primitives: &Primitives) -> Re
         let outcome = (|| {
             let from = Spot::new(root.descend(&photo.folders)?, &photo.name);
             let to = Spot::new(batch.descend_or_create(&photo.folders)?, &photo.name);
-            fsops::move_no_replace(&from, &to, photo.record.stamp(), primitives)
+            fsops::move_no_replace(&from, &to, photo.record.stamp(), photo.record.sha256, primitives)
         })();
         match outcome {
             Ok(()) => {
@@ -372,6 +399,13 @@ fn examine(root: &Dir, batch: &Dir, record: &Record) -> Result<Step, FileError> 
             None => Err(FileError::Changed),
         },
         (None, Some(Entry::Other)) => Err(FileError::NotRegular),
+        // What a move back, interrupted at its last step, leaves at the original path.
+        (Some(Entry::File(stub)), Some(Entry::File(spot))) if record.size > 0 && stub.is_abandoned_reservation() => {
+            match spot.holds(record.size, record.sha256)? {
+                Some(stamp) => Ok(Step::Restore(stamp)),
+                None => Err(FileError::Changed),
+            }
+        }
         (Some(Entry::File(_)), None) => Ok(Step::InPlace),
         (Some(Entry::Other), None) => Ok(Step::Missing),
         // Both places are taken. Fine only if the original is the photo itself.
@@ -417,6 +451,8 @@ fn undo_with(library: &Path, manifest_path: &Path, primitives: &Primitives) -> R
     }
 
     let mut report = UndoReport::default();
+    // Folders photos were moved back into, with what was moved.
+    let mut filled: HashMap<Vec<OsString>, (Dir, Vec<ContentHash>)> = HashMap::new();
     for (record, step) in steps {
         let rel_path = PathBuf::from(&record.from);
         match step {
@@ -427,10 +463,14 @@ fn undo_with(library: &Path, manifest_path: &Path, primitives: &Primitives) -> R
                     let (folders, name) = safe_parts(&rel_path)?;
                     let from = Spot::new(batch.descend(&folders)?, &name);
                     let to = Spot::new(root.descend_or_create(&folders)?, &name);
-                    fsops::move_no_replace(&from, &to, stamp, primitives)
+                    to.clear_abandoned_reservation()?;
+                    fsops::move_no_replace(&from, &to, stamp, record.sha256, primitives)?;
+                    Ok::<_, FileError>((folders, to.dir))
                 })();
                 match outcome {
-                    Ok(()) => {
+                    Ok((folders, dir)) => {
+                        let (_, contents) = filled.entry(folders).or_insert_with(|| (dir, Vec::new()));
+                        contents.push(record.sha256);
                         report.bytes_restored += record.size;
                         report.restored.push(rel_path);
                     }
@@ -438,6 +478,10 @@ fn undo_with(library: &Path, manifest_path: &Path, primitives: &Primitives) -> R
                 }
             }
         }
+    }
+    for (dir, contents) in filled.values() {
+        // The photos are back: failing to tidy up after an earlier, interrupted run is not worth reporting.
+        let _ = dir.remove_partials(contents);
     }
     Ok(report)
 }

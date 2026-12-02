@@ -54,24 +54,76 @@ fn assert_intact(path: &Path, name: &str, reject: &Reject) {
 
 const NO_EXCLUSIVE_RENAME: Primitives = Primitives {
     rename: |_, _| Err(Errno::NOTSUP),
-    link: Primitives::SYSTEM.link,
+    ..Primitives::SYSTEM
 };
-const OTHER_DEVICE: Primitives = Primitives {
-    rename: |_, _| Err(Errno::XDEV),
-    link: |_, _| panic!("a link cannot cross devices"),
-};
+/// As on exFAT.
 const NEITHER: Primitives = Primitives {
     rename: |_, _| Err(Errno::INVAL),
     link: |_, _| Err(Errno::OPNOTSUPP),
+    ..Primitives::SYSTEM
 };
-const FALLBACKS: [Primitives; 4] = [Primitives::SYSTEM, NO_EXCLUSIVE_RENAME, OTHER_DEVICE, NEITHER];
+const OTHER_DEVICE: Primitives = Primitives {
+    rename: |from, to| {
+        // A finished copy is in the folder of its final name already.
+        if is_partial(from) {
+            (Primitives::SYSTEM.rename)(from, to)
+        } else {
+            Err(Errno::XDEV)
+        }
+    },
+    link: |_, _| panic!("a link cannot cross devices"),
+    ..Primitives::SYSTEM
+};
+const OTHER_DEVICE_TO_EXFAT: Primitives = Primitives {
+    rename: |from, _| Err(if is_partial(from) { Errno::NOTSUP } else { Errno::XDEV }),
+    link: |_, _| Err(Errno::OPNOTSUPP),
+    ..Primitives::SYSTEM
+};
+const FALLBACKS: [Primitives; 5] = [
+    Primitives::SYSTEM,
+    NO_EXCLUSIVE_RENAME,
+    NEITHER,
+    OTHER_DEVICE,
+    OTHER_DEVICE_TO_EXFAT,
+];
+
+fn is_partial(spot: &Spot) -> bool {
+    spot.name.to_string_lossy().starts_with(fsops::PARTIAL)
+}
+
+/// Names of this module's helper files anywhere below `dir`.
+fn helpers(dir: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(dir).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_type().unwrap().is_dir() {
+            found.extend(helpers(&entry.path()));
+        } else if entry.file_name().to_string_lossy().starts_with(".bursthunter-") {
+            found.push(entry.path());
+        }
+    }
+    found
+}
+
+/// Writes half of the photo, then dies.
+fn half_a_copy(from: &mut fs::File, to: &mut fs::File) -> io::Result<ContentHash> {
+    let mut half = vec![0; 100_000];
+    io::Read::read_exact(from, &mut half)?;
+    io::Write::write_all(to, &half)?;
+    panic!("killed while copying");
+}
+
+fn only_batch(library: &Path) -> PathBuf {
+    let mut batches = fs::read_dir(library.join(REVIEW_DIR)).unwrap();
+    batches.next().unwrap().unwrap().path()
+}
 
 #[test]
 fn every_way_of_moving_makes_a_lossless_round_trip() {
     for primitives in FALLBACKS {
         let (tmp, rejects) = library();
 
-        let applied = apply_with(tmp.path(), &rejects, &primitives).unwrap();
+        let applied = apply_with(tmp.path(), &rejects, &primitives, |_| Ok(())).unwrap();
 
         assert!(applied.failed.is_empty(), "{:?}", applied.failed);
         let manifest = applied.manifest_path.unwrap();
@@ -79,6 +131,7 @@ fn every_way_of_moving_makes_a_lossless_round_trip() {
             assert!(!tmp.path().join(name).exists());
             assert_intact(&manifest.parent().unwrap().join(name), name, reject);
         }
+        assert!(helpers(tmp.path()).is_empty(), "{:?}", helpers(tmp.path()));
         let undone = undo_with(tmp.path(), &manifest, &primitives).unwrap();
         assert_eq!(undone.restored.len(), 3, "{:?}", undone.failed);
         for (name, reject) in NAMES.iter().zip(&rejects) {
@@ -97,29 +150,31 @@ fn no_way_of_moving_replaces_a_file() {
         let from = Spot::new(root.clone(), "a.jpg".as_ref());
         let to = Spot::new(root, "taken.jpg".as_ref());
 
-        let outcome = fsops::move_no_replace(&from, &to, rejects[0].stamp, &primitives);
+        let outcome = fsops::move_no_replace(&from, &to, rejects[0].stamp, rejects[0].content_hash, &primitives);
 
         // Across devices a link is never tried, so `OTHER_DEVICE` goes straight to the copy.
         assert!(matches!(outcome, Err(FileError::Exists)), "{outcome:?}");
         assert_eq!(fs::read(tmp.path().join("taken.jpg")).unwrap(), b"precious");
         assert_intact(&tmp.path().join("a.jpg"), "a.jpg", &rejects[0]);
+        assert!(helpers(tmp.path()).is_empty(), "{:?}", helpers(tmp.path()));
     }
 }
 
 #[test]
 fn a_move_that_cannot_remove_the_original_leaves_no_second_copy() {
-    for primitives in [NO_EXCLUSIVE_RENAME, OTHER_DEVICE, NEITHER] {
+    for primitives in &FALLBACKS[1..] {
         let (tmp, rejects) = library();
         let folder = tmp.path().join("sub");
         fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).unwrap();
 
-        let applied = apply_with(tmp.path(), &rejects[1..2], &primitives);
+        let applied = apply_with(tmp.path(), &rejects[1..2], primitives, |_| Ok(()));
         fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
         let applied = applied.unwrap();
 
         assert!(matches!(applied.failed[0].error, FileError::Io(_)), "{applied:?}");
         assert!(!applied.manifest_path.unwrap().parent().unwrap().join(NAMES[1]).exists());
         assert_intact(&tmp.path().join(NAMES[1]), NAMES[1], &rejects[1]);
+        assert!(helpers(tmp.path()).is_empty(), "{:?}", helpers(tmp.path()));
     }
 }
 
@@ -135,7 +190,9 @@ fn a_batch_cut_short_can_be_undone() {
     };
     let (tmp, rejects) = library();
 
-    let crash = panic::catch_unwind(AssertUnwindSafe(|| apply_with(tmp.path(), &rejects, &crashing)));
+    let crash = panic::catch_unwind(AssertUnwindSafe(|| {
+        apply_with(tmp.path(), &rejects, &crashing, |_| Ok(()))
+    }));
 
     assert!(crash.is_err());
     assert!(!tmp.path().join(NAMES[0]).exists() && tmp.path().join(NAMES[2]).exists());
@@ -207,4 +264,127 @@ fn a_taken_batch_name_gets_a_number() {
     let names: Vec<String> = (0..3).map(|_| claim_batch(&review, "stem").unwrap().0).collect();
 
     assert_eq!(names, ["stem", "stem-3", "stem-4"]);
+}
+
+#[test]
+fn an_undo_killed_while_copying_never_shows_a_partial_photo_and_can_be_run_again() {
+    for primitives in [OTHER_DEVICE, OTHER_DEVICE_TO_EXFAT] {
+        let (tmp, rejects) = library();
+        let manifest = apply(tmp.path(), &rejects).unwrap().manifest_path.unwrap();
+        let dying = Primitives {
+            copy: half_a_copy,
+            ..primitives
+        };
+
+        let crash = panic::catch_unwind(AssertUnwindSafe(|| undo_with(tmp.path(), &manifest, &dying)));
+
+        assert!(crash.is_err());
+        assert!(!tmp.path().join(NAMES[0]).exists());
+        assert_eq!(helpers(tmp.path()).len(), 1);
+        let undone = undo_with(tmp.path(), &manifest, &primitives).unwrap();
+        assert_eq!(undone.restored.len(), 3, "{undone:?}");
+        for (name, reject) in NAMES.iter().zip(&rejects) {
+            assert_intact(&tmp.path().join(name), name, reject);
+        }
+        assert!(helpers(tmp.path()).is_empty(), "{:?}", helpers(tmp.path()));
+    }
+}
+
+#[test]
+fn an_apply_killed_while_copying_never_shows_a_partial_photo_and_can_be_undone() {
+    let (tmp, rejects) = library();
+    let dying = Primitives {
+        copy: half_a_copy,
+        ..OTHER_DEVICE
+    };
+
+    let crash = panic::catch_unwind(AssertUnwindSafe(|| {
+        apply_with(tmp.path(), &rejects, &dying, |_| Ok(()))
+    }));
+
+    assert!(crash.is_err());
+    let batch = only_batch(tmp.path());
+    assert!(!batch.join(NAMES[0]).exists());
+    let undone = undo(tmp.path(), &batch.join(MANIFEST_FILE)).unwrap();
+    assert_eq!(undone.in_place.len(), 3, "{undone:?}");
+    for (name, reject) in NAMES.iter().zip(&rejects) {
+        assert_intact(&tmp.path().join(name), name, reject);
+    }
+}
+
+#[test]
+fn an_undo_killed_between_claiming_a_name_and_filling_it_can_be_run_again() {
+    for primitives in [NEITHER, OTHER_DEVICE_TO_EXFAT] {
+        let (tmp, rejects) = library();
+        let manifest = apply(tmp.path(), &rejects).unwrap().manifest_path.unwrap();
+        let dying = Primitives {
+            replace: |_, _| panic!("killed before the rename"),
+            ..primitives
+        };
+
+        let crash = panic::catch_unwind(AssertUnwindSafe(|| undo_with(tmp.path(), &manifest, &dying)));
+
+        assert!(crash.is_err());
+        // All that can be left at a final name: nothing but an empty claim, noted as such.
+        assert_eq!(fs::read(tmp.path().join(NAMES[0])).unwrap(), b"");
+        assert_intact(&manifest.parent().unwrap().join(NAMES[0]), NAMES[0], &rejects[0]);
+        let undone = undo_with(tmp.path(), &manifest, &primitives).unwrap();
+        assert_eq!(undone.restored.len(), 3, "{undone:?}");
+        for (name, reject) in NAMES.iter().zip(&rejects) {
+            assert_intact(&tmp.path().join(name), name, reject);
+        }
+        assert!(helpers(tmp.path()).is_empty(), "{:?}", helpers(tmp.path()));
+    }
+}
+
+#[test]
+fn an_apply_killed_between_claiming_a_name_and_filling_it_can_be_undone() {
+    let (tmp, rejects) = library();
+    let dying = Primitives {
+        replace: |_, _| panic!("killed before the rename"),
+        ..NEITHER
+    };
+
+    let crash = panic::catch_unwind(AssertUnwindSafe(|| {
+        apply_with(tmp.path(), &rejects, &dying, |_| Ok(()))
+    }));
+
+    assert!(crash.is_err());
+    let undone = undo(tmp.path(), &only_batch(tmp.path()).join(MANIFEST_FILE)).unwrap();
+    assert_eq!(undone.in_place.len(), 3, "{undone:?}");
+    for (name, reject) in NAMES.iter().zip(&rejects) {
+        assert_intact(&tmp.path().join(name), name, reject);
+    }
+}
+
+#[test]
+fn an_empty_file_that_nothing_vouches_for_is_left_alone() {
+    let (tmp, rejects) = library();
+    let manifest = apply(tmp.path(), &rejects).unwrap().manifest_path.unwrap();
+    fs::write(tmp.path().join(NAMES[0]), b"").unwrap();
+
+    let outcome = undo(tmp.path(), &manifest);
+
+    assert!(matches!(outcome, Err(UndoError::Conflicts(_))), "{outcome:?}");
+    assert!(tmp.path().join(NAMES[0]).exists());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_copy_keeps_the_creation_date() {
+    use std::os::macos::fs::FileTimesExt;
+    let (tmp, rejects) = library();
+    let born = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+    let path = tmp.path().join(NAMES[0]);
+    let file = fs::File::options().write(true).open(&path).unwrap();
+    file.set_times(fs::FileTimes::new().set_created(born)).unwrap();
+
+    let manifest = apply_with(tmp.path(), &rejects, &OTHER_DEVICE, |_| Ok(()))
+        .unwrap()
+        .manifest_path
+        .unwrap();
+    let moved = manifest.parent().unwrap().join(NAMES[0]);
+    assert_eq!(fs::metadata(&moved).unwrap().created().unwrap(), born);
+    undo_with(tmp.path(), &manifest, &OTHER_DEVICE).unwrap();
+    assert_eq!(fs::metadata(&path).unwrap().created().unwrap(), born);
 }

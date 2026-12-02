@@ -64,3 +64,66 @@ public/build/assets/app-BNOKSKfM.js               344.82 kB │ gzip: 107.84 kB
 
 verify OK
 ```
+
+## M1: engine (reviewed 2026-12-02, HEAD b47be43)
+
+Verdict: **FAIL**: one must-fix (crash recovery of undo on copy-based moves). No path found that destroys photo bytes.
+
+| ID | Result | Evidence |
+|---|---|---|
+| F2 (engine) | PASS | `tests/scan.rs`: `skips_hidden_entries_review_folders_and_photos_libraries`, `symlinks_are_not_followed`; `an_unchanged_file_can_be_recognised_without_reading_it`. Job and progress UI not due |
+| F3 | PASS | `tests/meta.rs`: `exif_time_with_offset_and_subseconds_beats_mtime`, `without_exif_the_mtime_is_used`, `unusable_exif_dates_fall_back_to_mtime` |
+| F4 | PASS | `src/hash.rs:37-46` (8x8 gradient dHash); `perceptual_hashes_separate_scenes_at_the_prd_thresholds` |
+| F5 | PASS | `blurred_scores_lower_than_sharp_for_every_sigma`, `clipping_means_below_5_or_above_250`; small photos are scaled up to 512px (recorded) |
+| F6 | PASS, risk (fix 3) | `fixtures_are_grouped_and_picked_exactly_as_expected`, `different_content_is_never_grouped`; departures recorded in DECISIONS (near-blank hashes, first-shot comparison, burst merging) |
+| F7 | PASS | `src/group.rs:235-268`; keeper may be up to 5% below the top raw quality if larger, score capped at 100 (recorded) |
+| F9 (engine) | PASS | `apply_then_undo_leaves_every_file_byte_identical`; manifest written and synced before the first move (`src/apply/mod.rs:306-313`) |
+| F10 (engine) | **FAIL** (interrupted undo) | normal and refusal cases pass (`undo_refuses_and_lists_every_conflict_before_moving_anything`, `undo_distrusts_the_manifest`); probe `undo_killed_while_copying_on_exfat` fails to recover (fix 1) |
+| F11 (engine) | PASS | `the_cache_may_not_be_inside_the_library`, `the_longest_edge_becomes_400_and_the_shape_is_kept`, `the_cache_key_is_the_content_hash_and_existing_thumbnails_are_reused`. App data dir is T3.2 |
+| S1 (engine) | PASS | `tests/heic.rs`, including `sips_converts_a_real_heic_keeping_capture_time_and_orientation`. Counting in the UI not due |
+| S3 (engine) | PASS | `group::group` is pure; `thresholds_are_configurable`; fixtures regroup from serialised analyses. Settings UI not due |
+| §4.1, §4.2, §4.3 | PASS | see safety rules; no network code in `engine/src`; no AI or paid API |
+| §7 engine items, verify | PASS | `scripts/verify.sh` exit 0; 125 engine tests pass; 4 ignored (3 QA probes, and the exFAT/cross-device test, run separately: ok) |
+
+### Safety rules
+
+- Deletes: production removals are only `src/apply/fsops.rs:208,211` (hard-link move), `:241` (original after a verified copy), `:246` (own copy withdrawn), and `src/thumbs.rs:170` (own temp file). No path overwrites a file.
+- `.photoslibrary`: scan, apply, undo, thumbnail cache and fixture writer refuse it by resolved path. One contrived gap (fix 5).
+- Traversal and symlinks: `paths_that_could_reach_elsewhere_are_refused`, `symlinks_are_never_moved_or_followed`, `undo_does_not_follow_symlinks`.
+- `unwrap()`/`expect()`: only in test code; denied by `src/lib.rs:1`; clippy clean. Decoder panics are contained (`src/analyze.rs:192`).
+- 127.0.0.1: the engine opens no sockets; app sources unchanged apart from `Cargo.lock`.
+
+### Fix list
+
+1. **MUST. An undo killed mid-copy blocks the whole batch.** `src/apply/fsops.rs:222` copies straight into the final name, which during undo is the original photo path. Reproduced with a real `kill` on an exFAT image: original left at 0 bytes, review copy intact (83886080 bytes); retry: `a.jpg: something already exists at the destination`, and `b.jpg` is not restored either. A user could take the stub for the restored photo and empty the review folder. Contradicts `src/apply/mod.rs:8-9`. Fix: never expose a partial file at the original path (hidden temp name, then publish without replacing), or have undo recognise a stub that is a prefix of the review copy and move it aside; add a test.
+2. Should (before T4.4). `apply` returns `manifest_path` only after all moves. If the app dies mid-apply there is no batch row and the engine cannot list batches. Add a callback after the manifest is written, or a batch listing. (code reading)
+3. Should. Library-wide duplicates can be false. Probe `different_pictures_taken_days_apart`: 5 synthetic pictures of one backdrop with the subject moved, days apart, gave 1 group of 4 and 3 auto-rejects (12 text pages gave none). Burst merging (`src/group.rs:158-180`) can also put frames months apart, more than 4 bits from each other, under one keeper (code reading). Consider an aspect-ratio or second-hash check, or no pre-selected reject for non-identical duplicates.
+4. Nice. Copy fallback (exFAT, other volume, likely SMB) loses creation date as well as xattrs (`src/apply/fsops.rs:228-232`); only xattrs are recorded. It syncs the new folder entry with plain `fsync` and not newly made parents before removing the original (`:237-241`). (code reading)
+5. Nice. `src/apply/manifest.rs:121-125` accepts a batch folder named `X.photoslibrary`; probe `undo_with_a_batch_folder_named_like_a_photos_library` moved a file out of it. Needs a hand-made folder and manifest.
+
+Probes: `engine/tests/qa_m1.rs` (ignored by default; `cargo test --test qa_m1 -- --ignored --nocapture --test-threads=1`). The benchmark was not re-run (low battery).
+
+### `scripts/verify.sh`, final 20 lines (exit 0)
+
+```text
+
+== app: frontend build
+transforming...
+✓ 646 modules transformed.
+rendering chunks...
+computing gzip size...
+public/build/manifest.json                          1.78 kB │ gzip:   0.44 kB
+public/build/assets/laravel-CCbr4B_e.svg            6.56 kB │ gzip:   2.20 kB
+public/build/assets/sky-BTTfQZfb.webp             167.08 kB
+public/build/assets/app-TTOXJd82.css                8.12 kB │ gzip:   2.60 kB
+public/build/assets/jsx-runtime-BZi9cxqW.js         0.43 kB │ gzip:   0.30 kB
+public/build/assets/Error-CNqFv-Dn.js               0.51 kB │ gzip:   0.30 kB
+public/build/assets/rolldown-runtime-WkwZ5CU-.js    0.59 kB │ gzip:   0.36 kB
+public/build/assets/Welcome-BG1WoHAR.js             1.54 kB │ gzip:   0.85 kB
+public/build/assets/terrain-QwPJpEoY.js           165.37 kB │ gzip:  51.36 kB
+public/build/assets/app-BNOKSKfM.js               344.82 kB │ gzip: 107.84 kB
+
+✓ built in 243ms
+
+verify OK
+```

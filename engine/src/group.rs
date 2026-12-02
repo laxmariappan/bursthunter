@@ -3,14 +3,20 @@
 //!
 //! Every photo ends up in at most one group. In order of capture time, then path:
 //!
+//! Two photos are *near duplicates* if they are exact copies, or if their hashes differ in at most
+//! `duplicate_threshold` bits, they have the same shape and their [`Signature`]s match.
+//!
 //! 1. **Bursts.** A photo joins a burst if it was taken at most `burst_gap_secs` after the burst's latest shot
 //!    and its hash is within `similar_threshold` of the burst's *first* shot, so a slowly changing series cannot
 //!    drift into unrelated pictures. With several such bursts, the closest first shot wins.
-//! 2. **Burst copies.** Bursts whose first shots are near duplicates (within `duplicate_threshold`) become one.
-//!    A photo outside any burst that is a near duplicate of a burst shot joins that burst; it does not then
-//!    pull in further photos.
+//! 2. **Burst copies.** Bursts whose first shots are near duplicates become one. A photo outside any burst that
+//!    is a near duplicate of a burst shot joins that burst; it does not then pull in further photos.
 //! 3. **Duplicates.** The remaining photos join the first earlier photo they are near duplicates of, among
 //!    those that started a duplicate group. Members are compared with that first photo only: no chains.
+//!
+//! Neither of the last two steps may offer a photo for rejection next to a keeper it has nothing to do with: a
+//! photo that was not taken in the keeper's burst (nor is a copy of a shot of it) must be a near duplicate of
+//! the keeper itself, or it is left out of the group.
 //!
 //! A hash with fewer than 4 bits set or unset (a blank or evenly graded picture) says too little about the
 //! content: outside its burst, such a photo only matches an exact copy of its bytes.
@@ -21,7 +27,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::analyze::Analysis;
-use crate::hash::{ContentHash, PerceptualHash};
+use crate::hash::{ContentHash, PerceptualHash, Signature};
 
 /// Scores this close to the group's highest count as equal, and the picture with more pixels is kept.
 const EQUAL_WITHIN: f64 = 0.05;
@@ -58,19 +64,21 @@ pub struct Candidate<'a> {
     pub width: u32,
     pub height: u32,
     pub phash: PerceptualHash,
+    pub signature: &'a Signature,
     pub content_hash: ContentHash,
     pub sharpness: f64,
     pub exposure_penalty: f64,
 }
 
 impl<'a> Candidate<'a> {
-    pub fn new(rel_path: &'a Path, analysis: &Analysis) -> Self {
+    pub fn new(rel_path: &'a Path, analysis: &'a Analysis) -> Self {
         Self {
             rel_path,
             captured_at_ms: analysis.captured_at_ms,
             width: analysis.width,
             height: analysis.height,
             phash: analysis.phash,
+            signature: &analysis.signature,
             content_hash: analysis.content_hash,
             sharpness: analysis.sharpness,
             exposure_penalty: analysis.exposure_penalty,
@@ -94,7 +102,18 @@ impl<'a> Candidate<'a> {
     fn near_duplicate(&self, other: &Self, threshold: u32) -> bool {
         let featured = |hash: PerceptualHash| (FEATURE_BITS..=64 - FEATURE_BITS).contains(&hash.ones());
         self.phash.distance(other.phash) <= threshold
-            && (self.content_hash == other.content_hash || (featured(self.phash) && featured(other.phash)))
+            && (self.content_hash == other.content_hash
+                || (featured(self.phash)
+                    && featured(other.phash)
+                    && self.same_shape(other)
+                    && self.signature.matches(other.signature)))
+    }
+
+    /// Whether the proportions agree to within 2%, as those of a resized copy do.
+    fn same_shape(&self, other: &Self) -> bool {
+        let a = u64::from(self.width) * u64::from(other.height);
+        let b = u64::from(other.width) * u64::from(self.height);
+        u128::from(a.abs_diff(b)) * 50 <= u128::from(a.max(b))
     }
 }
 
@@ -133,9 +152,52 @@ pub struct Member {
     pub decision: Decision,
 }
 
-/// Photos sharing a group; `members[0]` is the one the others were compared with.
+/// Photos being gathered into one group; `members[0]` is the one the others were compared with.
 struct Cluster {
-    members: Vec<usize>,
+    members: Vec<Joining>,
+    keeper: usize,
+}
+
+/// A photo and where it comes from: photos with the same `home` were taken in one burst, or are copies of a
+/// shot of it.
+#[derive(Clone, Copy)]
+struct Joining {
+    photo: usize,
+    home: usize,
+}
+
+impl Cluster {
+    /// A group of photos from one home.
+    fn new(photos: &[Candidate<'_>], members: Vec<Joining>) -> Self {
+        let keeper = keeper(photos, members.iter().map(|m| m.photo));
+        Self { members, keeper }
+    }
+
+    /// Adds `newcomers`, unless some photo from another home than the keeper's would then not be a near
+    /// duplicate of the keeper.
+    fn admit(&mut self, photos: &[Candidate<'_>], newcomers: &[Joining], threshold: u32) -> bool {
+        let all = || self.members.iter().chain(newcomers);
+        let keeper = keeper(photos, all().map(|m| m.photo));
+        let Some(home) = all().find(|m| m.photo == keeper).map(|m| m.home) else {
+            return false;
+        };
+        let fits = |m: &Joining| m.home == home || photos[m.photo].near_duplicate(&photos[keeper], threshold);
+        // Those already in have been checked against the keeper they had.
+        let sound = if keeper == self.keeper {
+            newcomers.iter().all(fits)
+        } else {
+            all().all(fits)
+        };
+        if sound {
+            self.members.extend_from_slice(newcomers);
+            self.keeper = keeper;
+        }
+        sound
+    }
+
+    fn photos(&self) -> Vec<usize> {
+        self.members.iter().map(|m| m.photo).collect()
+    }
 }
 
 struct Run {
@@ -153,35 +215,43 @@ pub fn group(photos: &[Candidate<'_>], settings: &Settings) -> Vec<Group> {
     let (bursts, loose): (Vec<Run>, Vec<Run>) = runs(photos, &order, settings)
         .into_iter()
         .partition(|run| run.members.len() > 1);
-    let near = |a: usize, b: usize| photos[a].near_duplicate(&photos[b], settings.duplicate_threshold);
+    let threshold = settings.duplicate_threshold;
+    let near = |a: usize, b: usize| photos[a].near_duplicate(&photos[b], threshold);
 
     let mut merged: Vec<Cluster> = Vec::new();
     // Every burst shot, with the position of its cluster in `merged`.
-    let mut targets: Vec<(usize, usize)> = Vec::new();
-    for burst in bursts {
-        let position = match merged.iter().position(|c| near(c.members[0], burst.first)) {
-            Some(position) => position,
-            None => {
-                merged.push(Cluster { members: Vec::new() });
-                merged.len() - 1
-            }
-        };
-        targets.extend(burst.members.iter().map(|&shot| (shot, position)));
-        merged[position].members.extend(burst.members);
+    let mut targets: Vec<(Joining, usize)> = Vec::new();
+    for (home, burst) in bursts.into_iter().enumerate() {
+        let shots: Vec<Joining> = burst.members.iter().map(|&photo| Joining { photo, home }).collect();
+        let position = merged
+            .iter_mut()
+            .position(|c| near(c.members[0].photo, burst.first) && c.admit(photos, &shots, threshold));
+        let position = position.unwrap_or_else(|| {
+            merged.push(Cluster::new(photos, shots.clone()));
+            merged.len() - 1
+        });
+        targets.extend(shots.into_iter().map(|shot| (shot, position)));
     }
 
     let mut duplicates: Vec<Cluster> = Vec::new();
     for photo in loose.into_iter().map(|run| run.first) {
-        let burst = targets
-            .iter()
-            .filter(|&&(shot, _)| near(shot, photo))
-            .min_by_key(|&&(shot, _)| photos[shot].phash.distance(photos[photo].phash));
-        if let Some(&(_, position)) = burst {
-            merged[position].members.push(photo);
-        } else if let Some(cluster) = duplicates.iter_mut().find(|c| near(c.members[0], photo)) {
-            cluster.members.push(photo);
-        } else {
-            duplicates.push(Cluster { members: vec![photo] });
+        let mut twins: Vec<&(Joining, usize)> = targets.iter().filter(|(shot, _)| near(shot.photo, photo)).collect();
+        twins.sort_by_key(|(shot, _)| photos[shot.photo].phash.distance(photos[photo].phash));
+        let in_burst = twins.into_iter().any(|&(shot, position)| {
+            let copy = Joining { photo, home: shot.home };
+            merged[position].admit(photos, &[copy], threshold)
+        });
+        // Every photo outside the bursts is a home of its own.
+        let alone = Joining {
+            photo,
+            home: usize::MAX - photo,
+        };
+        if !in_burst
+            && !duplicates
+                .iter_mut()
+                .any(|c| near(c.members[0].photo, photo) && c.admit(photos, &[alone], threshold))
+        {
+            duplicates.push(Cluster::new(photos, vec![alone]));
         }
     }
 
@@ -192,7 +262,7 @@ pub fn group(photos: &[Candidate<'_>], settings: &Settings) -> Vec<Group> {
         .map(|c| (GroupKind::Duplicate, c));
     let mut groups: Vec<Group> = bursts
         .chain(duplicates)
-        .map(|(kind, cluster)| judge(photos, kind, cluster.members))
+        .map(|(kind, cluster)| judge(photos, kind, cluster.photos()))
         .collect();
     groups.sort_by(|a, b| photos[a.members[0].index].chronological(&photos[b.members[0].index]));
     groups
@@ -230,24 +300,27 @@ fn runs(photos: &[Candidate<'_>], order: &[usize], settings: &Settings) -> Vec<R
     runs
 }
 
-/// Scores a group and picks its keeper: the highest quality, except that among those within [`EQUAL_WITHIN`]
-/// of it the largest picture wins; then higher quality, earlier capture, smaller path.
-fn judge(photos: &[Candidate<'_>], kind: GroupKind, mut members: Vec<usize>) -> Group {
-    members.sort_by(|&a, &b| photos[a].chronological(&photos[b]));
-    let highest = members.iter().map(|&i| photos[i].quality()).fold(0.0, f64::max);
-    let best = members
-        .iter()
-        .copied()
+/// The photo to keep: the highest quality, except that among those within [`EQUAL_WITHIN`] of it the largest
+/// picture wins; then higher quality, earlier capture, smaller path. `members` must not be empty.
+fn keeper(photos: &[Candidate<'_>], members: impl Iterator<Item = usize> + Clone) -> usize {
+    let highest = members.clone().map(|i| photos[i].quality()).fold(0.0, f64::max);
+    members
         .filter(|&i| photos[i].quality() >= highest * (1.0 - EQUAL_WITHIN))
-        // The first of equals, so the earliest.
         .min_by(|&a, &b| {
             let (a, b) = (&photos[a], &photos[b]);
             b.pixels()
                 .cmp(&a.pixels())
                 .then_with(|| b.quality().total_cmp(&a.quality()))
+                .then_with(|| a.chronological(b))
         })
         // Never taken: the photo with the highest quality always passes the filter.
-        .unwrap_or(members[0]);
+        .unwrap_or_default()
+}
+
+/// Scores a group around its keeper.
+fn judge(photos: &[Candidate<'_>], kind: GroupKind, mut members: Vec<usize>) -> Group {
+    members.sort_by(|&a, &b| photos[a].chronological(&photos[b]));
+    let best = keeper(photos, members.iter().copied());
     let reference = photos[best].quality();
     let members = members
         .into_iter()

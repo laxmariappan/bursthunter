@@ -148,7 +148,7 @@ Set up in T0.4, following the bundled `database.md`:
 ## Apply and undo (T1.7)
 - `apply::apply(library, &[Reject])` takes each reject's stored `rel_path`, `stamp` and `content_hash`, so the app must persist the content hash. Files whose size, mtime or bytes differ stay put. `apply::undo(library, manifest_path)` takes the library root from the caller, never from the manifest.
 - Layout: `_bursthunter_review/<YYYYMMDD-HHMMSS[-n]>/<rel path>` and `manifest.json` (version 1: from, to, size, mtime_nanos, sha256; paths relative to the library). Written and synced before the first move, never rewritten; progress is read from the file system.
-- No-clobber moves: `renameat2(RENAME_NOREPLACE)` / `renameatx_np(RENAME_EXCL)` on folder handles opened without following symlinks. If unsupported, hard link then unlink; across devices or without links, copy into a new file, fsync, verify SHA-256, then unlink. Copies lose extended attributes (Finder tags). New dependency: `rustix`.
+- Moves use `renameat2(RENAME_NOREPLACE)` / `renameatx_np(RENAME_EXCL)` on folder handles opened without following symlinks; fallbacks are under "M1 QA fixes". New dependency: `rustix`.
 - Undo moves nothing if anything is in the way. Not conflicts: the original path already holds the photo (interrupted copy; the review copy stays), or the user deleted a reject from the review folder (reported as `missing`). Undo removes no folders or manifests.
 - Refused: libraries or paths inside a `*.photoslibrary` or review folder, hidden or non-photo names, a top-level `manifest.json` folder.
 - Checked on real exFAT images (also mounted inside a library, to cross devices): `cargo test --test apply -- --ignored`.
@@ -164,3 +164,19 @@ Set up in T0.4, following the bundled `database.md`:
 - Scan 0.002 s and grouping under 1 ms: analysis is all the time. Peak resident memory about 560 MB (sampled with `ps`).
 - Both runs were on battery at a few percent charge, and the second was clearly slower: treat them as a lower bound and re-run on mains power.
 - The pictures repeat every 24 bursts, so the group count (106) says nothing about grouping.
+
+## M1 QA fixes
+- **No final name ever shows part of a photo.** Moves use, in order: a no-replace rename; a hard link then unlink; on one device with neither (exFAT), an empty file created with `O_EXCL` and the photo renamed over it; across devices, a copy to a hidden `.bursthunter-part-*` file in the destination folder, verified, published by those same means, folders synced and flushed, and only then the original unlinked.
+- The exFAT step can be interrupted leaving an empty file plus a `.bursthunter-claim-*` note; `undo` removes only an empty file with that note. Without the note an empty file is a conflict. Another program writing into the empty file in the instant before the rename is not protected against (exFAT has no atomic alternative).
+- Cross-device copies keep bytes, permissions, mtime and, on macOS, creation date; not xattrs (Finder tags). `undo` removes leftover partial copies only of photos it has just restored.
+- `apply::apply_recorded` hands the manifest path to the caller before the first move (T4.4: insert the batch row there); an error from it aborts with nothing moved.
+- A batch folder named `*.photoslibrary` is refused.
+- **Duplicates need a second look:** besides hash distance, the same shape (aspect within 2%) and a matching `Analysis::signature` (32x32 gray cells: none differing by more than 12 levels, mean at most 3). Shrunk or recompressed fixture copies differ by at most 2; pictures of one backdrop with a moved subject by over 100. Edited or cropped copies are no longer duplicates. The app must store `signature` (2048 hex digits) to regroup without rehashing.
+- **No far-fetched rejects:** a photo not taken in the keeper's burst (nor a copy of a shot of it) must be a near duplicate of the keeper, so bursts merge only if that holds for every shot brought in. Within a burst the F6 rule is unchanged.
+
+## Engine notes for the backend (T3.x, T4.x)
+- Store per photo: stamp (size + `mtime_nanos`), `content_hash`, `phash`, `Analysis::signature` (2048 hex), sharpness, exposure penalty, orientation-corrected width/height, captured_at_ms.
+- Apply with `apply::apply_recorded`, so the batch row exists before the first move. Mark a batch undone only when `UndoReport.failed` is empty.
+- Open one `ThumbCache` per library; `open` refuses a data dir inside the library or any `*.photoslibrary`. Pass `ScanReport::heic` paths to analysis too.
+- On re-scan, do not prune rows under a `ScanReport::problems` path (empty path means the whole library).
+- `analyze_batch` blocks: run it off the async executor. Set the engine's `opt-level` in `app/Cargo.toml` dev profile, or dev scans are slow.

@@ -1,11 +1,13 @@
-//! The two fingerprints of a photo: what it looks like ([`PerceptualHash`]) and which bytes it holds
-//! ([`ContentHash`]). Both are written and serialised as lower-case hex and parse back from it.
+//! The fingerprints of a photo: what it looks like, roughly ([`PerceptualHash`]) and cell by cell
+//! ([`Signature`]), and which bytes it holds ([`ContentHash`]). All are written and serialised as lower-case hex
+//! and parse back from it.
 
 use std::fmt;
 use std::io::{self, Read, Write};
 use std::str::FromStr;
 
 use image::GrayImage;
+use image::imageops::{self, FilterType};
 use image_hasher::{HashAlg, HasherConfig};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -70,6 +72,40 @@ impl ContentHash {
             digest.update(&buffer[..read]);
             sink.write_all(&buffer[..read])?;
         }
+    }
+}
+
+/// Cells along each side of a [`Signature`].
+const SIDE: u32 = 32;
+const CELLS: usize = (SIDE * SIDE) as usize;
+/// Most a cell may differ between two copies of a picture, in gray levels out of 255. Shrinking and
+/// recompressing move cells by a few levels; something that moved in the picture moves them by far more.
+const CELL_TOLERANCE: u8 = 12;
+/// Most the cells of two copies may differ on average.
+const MEAN_TOLERANCE: u32 = 3;
+
+/// The gray levels of a picture shrunk to 32 by 32 cells: the closer second look that tells a copy of a
+/// photo from another photo of the same place, which a [`PerceptualHash`] cannot.
+#[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Signature([u8; CELLS]);
+
+impl Signature {
+    /// Whether the two could be copies of one picture: no cell, and not the average, differs by much.
+    pub fn matches(&self, other: &Self) -> bool {
+        let mut total = 0;
+        self.0.iter().zip(&other.0).all(|(a, b)| {
+            let difference = a.abs_diff(*b);
+            total += u32::from(difference);
+            difference <= CELL_TOLERANCE
+        }) && total <= MEAN_TOLERANCE * SIDE * SIDE
+    }
+
+    pub(crate) fn of(image: &GrayImage) -> Self {
+        let small = imageops::resize(image, SIDE, SIDE, FilterType::Triangle);
+        let mut cells = [0; CELLS];
+        cells.copy_from_slice(small.as_raw());
+        Self(cells)
     }
 }
 
@@ -144,5 +180,72 @@ impl From<PerceptualHash> for String {
 impl From<ContentHash> for String {
     fn from(hash: ContentHash) -> Self {
         hash.to_string()
+    }
+}
+
+impl fmt::Display for Signature {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.iter().try_for_each(|byte| write!(f, "{byte:02x}"))
+    }
+}
+
+impl fmt::Debug for Signature {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // All 2048 digits would drown whatever is being printed.
+        let digest = ContentHash::of(&self.0).to_string();
+        write!(f, "Signature({}..)", &digest[..8])
+    }
+}
+
+impl FromStr for Signature {
+    type Err = ParseHashError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        parse_hex(text).map(Self)
+    }
+}
+
+impl TryFrom<String> for Signature {
+    type Error = ParseHashError;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        text.parse()
+    }
+}
+
+impl From<Signature> for String {
+    fn from(signature: Signature) -> Self {
+        signature.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn flat(level: u8) -> Signature {
+        Signature([level; CELLS])
+    }
+
+    #[test]
+    fn signatures_match_within_both_tolerances() {
+        assert!(flat(100).matches(&flat(103)));
+        assert!(!flat(100).matches(&flat(104)));
+        // One cell may differ by more than the average may.
+        let mut one = flat(100);
+        one.0[500] = 112;
+        assert!(flat(100).matches(&one) && one.matches(&flat(100)));
+        one.0[500] = 113;
+        assert!(!flat(100).matches(&one) && !one.matches(&flat(100)));
+    }
+
+    #[test]
+    fn a_signature_survives_being_written_as_text() {
+        let mut signature = flat(7);
+        signature.0[0] = 255;
+        let text = signature.to_string();
+        assert_eq!(text.len(), 2048);
+        assert_eq!(text.parse::<Signature>(), Ok(signature));
+        assert!("07".parse::<Signature>().is_err());
     }
 }
