@@ -36,7 +36,7 @@ Repo layout target:
 - [x] **T2.1** Research step: read-only inspect the real schema ONLY if running on macOS and a library exists (copy the DB first, never open the original). Document tables/columns used in `DECISIONS.md`. If not on macOS, document the schema assumptions from public sources and mark "unverified". Owner: `photos`. Verify: DECISIONS has a "Photos schema" section.
 - [x] **T2.2** `photos_source` module: copy DB (+wal/shm) to cache, detect `ZASSET` vs `ZGENERICASSET`, list non-trashed assets with UUID, filename, directory, date, dims; resolve original or derivative path; report counts: total, local, not downloaded. Owner: `photos`. Verify: tests against a generated fake `.photoslibrary` fixture.
 - [x] **T2.3** `photos_albums` module: generate and run `osascript` to create `BurstHunter – Review <date>` / `BurstHunter – Best <date>` and add items in chunks of 200; delete those albums for undo. Pure function that builds the script is unit-tested; execution is behind a trait so tests use a fake runner. Owner: `photos`. Verify: unit tests on generated AppleScript.
-- [ ] **T2.4** `Source` abstraction so `analyze`/`group` don't care where files come from. Owner: `engine`. Verify: folder + fake-photos fixtures both pass grouping tests.
+- [x] **T2.4** `Source` abstraction so `analyze`/`group` don't care where files come from. Owner: `engine`. Verify: folder + fake-photos fixtures both pass grouping tests.
 - [ ] **T2.5** Write `docs/MANUAL_TESTS.md`: step-by-step checks Lax runs on his real Mac (Full Disk Access, Automation prompt, album appears, undo removes album). Owner: `photos`. Verify: file exists.
 
 ## M3: App data layer

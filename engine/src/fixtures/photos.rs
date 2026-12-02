@@ -5,6 +5,7 @@
 //! This writer is separate from the folder fixtures' because it has to create a `*.photoslibrary`. It only ever
 //! creates a **new** one, in a temporary directory or under `.bursthunter-data/fixtures/`.
 
+use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::io::ErrorKind;
@@ -12,8 +13,8 @@ use std::path::{Component, Path, PathBuf};
 
 use rusqlite::{Connection, params};
 
-use super::FixtureError;
 use super::destination::{self, Destination, io};
+use super::{Expected, FixtureError};
 use crate::paths;
 use crate::photos_source::{AssetTable, CORE_DATA_EPOCH_SECS, DATABASE, DERIVATIVES, ORIGINALS};
 
@@ -84,6 +85,32 @@ pub struct FakeLibrary {
 }
 
 impl FakeLibrary {
+    /// Like [`FakeLibrary::create`], holding the photos of a folder made by [`generate`](super::generate) as
+    /// originals with their capture times as asset dates. The new files' mtimes are not those times. Also
+    /// returns the fixture's `rel_path` for every UUID.
+    pub fn from_fixtures(
+        parent: &Path,
+        table: AssetTable,
+        folder: &Path,
+    ) -> Result<(Self, BTreeMap<String, String>), FixtureError> {
+        let expected = Expected::load(folder)?;
+        let library = Self::create(parent, table)?;
+        let mut names = BTreeMap::new();
+        for (number, file) in (0..).zip(&expected.files) {
+            let source = folder.join(&file.rel_path);
+            let bytes = fs::read(&source).map_err(io(&source))?;
+            let mut asset = FakeAsset::photo(number, file.captured_at_ms);
+            if let Some(extension) = source.extension().and_then(|e| e.to_str()) {
+                asset.filename = format!("{}.{extension}", asset.uuid);
+            }
+            (asset.width, asset.height) = (file.width, file.height);
+            library.add_asset(&asset)?;
+            library.add_file(&asset.original(), &bytes)?;
+            names.insert(asset.uuid, file.rel_path.clone());
+        }
+        Ok((library, names))
+    }
+
     /// Creates `parent/`[`FAKE_LIBRARY`]. Fails if it is there already.
     pub fn create(parent: &Path, table: AssetTable) -> Result<Self, FixtureError> {
         let parent = allowed(parent)?;

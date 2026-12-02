@@ -186,6 +186,7 @@ fn capture_times_come_from_exif_or_from_mtime() {
                     "mtime must mislead"
                 );
             }
+            TimeSource::Asset => panic!("folder fixtures have no assets"),
             TimeSource::Mtime => {
                 assert_eq!(original, None, "{}", f.rel_path);
                 assert_eq!(mtime_ms(&path), f.captured_at_ms, "{}", f.rel_path);

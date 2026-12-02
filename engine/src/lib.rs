@@ -13,5 +13,6 @@ mod paths;
 pub mod photos_albums;
 pub mod photos_source;
 pub mod scan;
+pub mod source;
 pub mod thumbs;
 mod time;

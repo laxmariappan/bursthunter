@@ -230,3 +230,11 @@ Columns read from that table (all required):
 - A timeout or crash while creating can leave an empty album whose id we never got.
 - Assumptions: media item id is `<UUID>/L0/001` (the bare UUID is tried next); an unknown item or album gives error -1728; `album id` also finds an album the user moved into a folder.
 - Scripts act on the library Photos has open. With another one open, photos come back as `not_found` and undo says `gone`: the UI should say so and keep the batch undoable.
+
+## Sources (T2.4)
+- `source::analyze_source(&Source, previous stamps, &analyze::Options, progress)` lists a folder or a Photos library, analyses what changed and returns items, outcomes, `gone` keys and counts. Group with `Candidate::new(&item.rel_path, &analysis)`.
+- Key: relative path (folder) or asset UUID (Photos). `ChangeStamp` (serde: store it as one value) holds file path, size, mtime, and for Photos UUID, modification date and capture date. Store it only for analysed photos.
+- Photos capture time is the asset's (`TimeSource::Asset`); only an asset without a date uses EXIF or mtime. Width and height are those of the file analysed, also for a rendition.
+- **Hidden Photos assets are left alone:** not analysed, thumbnailed, grouped or put in albums; only counted. The user hid them, and an album would show them again. A photo hidden later appears in `gone`.
+- `gone` also lists photos that are no longer downloaded. `FakeLibrary::from_fixtures` copies a fixture folder into a fake library.
+- Thumbnails inside the scanned library are refused, even from a cache opened for another one.

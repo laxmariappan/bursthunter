@@ -38,6 +38,8 @@ pub enum TimeSource {
     Exif,
     /// File modification time.
     Mtime,
+    /// The date of the Apple Photos asset (see [`crate::source`]).
+    Asset,
 }
 
 /// Why a photo could not be read.

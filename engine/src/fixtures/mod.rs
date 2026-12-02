@@ -303,7 +303,8 @@ pub fn generate(out: &Path) -> Result<Expected, FixtureError> {
         let path = destination.write(&shot.rel_path, &bytes)?;
         let mtime_ms = match shot.time_source {
             TimeSource::Mtime => shot.captured_at_ms,
-            TimeSource::Exif => {
+            // No generated shot is timed by a Photos asset.
+            TimeSource::Exif | TimeSource::Asset => {
                 decoys += 1;
                 DECOY_MTIME_MS + decoys * 3_600_000
             }
