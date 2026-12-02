@@ -19,14 +19,24 @@ pub enum LibraryStatus {
     Idle,
     Scanning,
     Grouping,
+    /// Rejects are queued to be moved, or put in albums, or that is being done.
+    Applying,
+    Undoing,
     Ready,
     Error,
 }
 
 impl LibraryStatus {
-    /// Whether a scan or a regroup is queued or running.
+    pub const BUSY: [Self; 4] = [Self::Scanning, Self::Grouping, Self::Applying, Self::Undoing];
+
+    /// Whether any work on the library is queued or running.
     pub fn is_busy(self) -> bool {
-        matches!(self, Self::Scanning | Self::Grouping)
+        Self::BUSY.contains(&self)
+    }
+
+    /// An apply or undo is queued or running: decisions are closed until it ends.
+    pub fn changes_files(self) -> bool {
+        matches!(self, Self::Applying | Self::Undoing)
     }
 }
 

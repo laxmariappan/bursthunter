@@ -20,3 +20,10 @@ impl PhotosDefaults {
             .map(str::to_owned)
     }
 }
+
+#[derive(Clone, Section)]
+pub struct PhotosAutomationConfig {
+    /// `false` keeps BurstHunter from ever running a Photos script, as in tests.
+    #[env("BURSTHUNTER_PHOTOS_AUTOMATION", default = true)]
+    pub enabled: bool,
+}

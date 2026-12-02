@@ -15,7 +15,8 @@
 
 export type LibraryKind = 'folder' | 'apple_photos';
 
-export type LibraryStatus = 'idle' | 'scanning' | 'grouping' | 'ready' | 'error';
+/** `applying` and `undoing`: decisions, scans and settings are refused until it ends. */
+export type LibraryStatus = 'idle' | 'scanning' | 'grouping' | 'applying' | 'undoing' | 'ready' | 'error';
 
 /** `permission_denied` on a Photos library: show the Full Disk Access help with a retry (PRD P4). */
 export type LibraryError = 'permission_denied' | 'not_found' | 'unsupported' | 'busy' | 'failed';
@@ -42,6 +43,48 @@ export interface LibraryStats {
     groups: number;
     rejects_pending: number;
     reclaimable_bytes: number;
+    /** Of `groups`, those with every photo rejected: apply leaves them alone. Warn before applying. */
+    groups_all_rejected: number;
+}
+
+/** `applying`: queued or running. `partial`: apply or undo did only part of its work; see `error`. */
+export type BatchStatus = 'applying' | 'applied' | 'partial' | 'undone';
+
+/**
+ * `not_authorized`: show the Automation help (PRD P5). `nothing_found`: Photos probably has another library
+ * open. `albums_gone`: undo did not find the albums there. `conflicts`: undo moved nothing, see `problems`.
+ */
+export type BatchError =
+    | 'interrupted'
+    | 'cancelled'
+    | 'files_failed'
+    | 'conflicts'
+    | 'library_not_found'
+    | 'not_authorized'
+    | 'not_responding'
+    | 'nothing_found'
+    | 'partly_found'
+    | 'albums_gone'
+    | 'failed';
+
+export interface Batch {
+    id: number;
+    status: BatchStatus;
+    /** Moved or, in Apple Photos, added to the review album: "X photos, Y MB moved" (PRD F9). */
+    files_moved: number;
+    bytes_moved: number;
+    files_failed: number;
+    /** Groups left alone so that one photo of each stays. */
+    groups_skipped: number;
+    /** A message for the user. It can be set without `error_kind`, as a notice. */
+    error: string | null;
+    error_kind: BatchError | null;
+    /** The first 100 photos that failed, paths relative to the library. */
+    problems: { path: string; reason: string }[];
+    /** Apple Photos: names of the albums BurstHunter made. */
+    albums: string[];
+    created_at: string;
+    undone_at: string | null;
 }
 
 export interface Library extends LibraryProgress {
@@ -51,6 +94,10 @@ export interface Library extends LibraryProgress {
     burst_gap_secs: number;
     similar_threshold: number;
     stats: LibraryStats;
+    /** The batch last worked on: its result. */
+    last_batch: Batch | null;
+    /** What `POST /batches/{id}/undo` would take back (PRD F10), or null. */
+    undo_batch: Batch | null;
 }
 
 export interface HomeProps {
@@ -109,7 +156,11 @@ export interface ReviewProps {
 /**
  * Validation errors arrive in `usePage().props.errors`, one message per field: `path` and `permission_denied`
  * (adding a library), `kind`, `burst_gap_secs`, `similar_threshold`, `library` (busy), `decision`, `action`,
- * `keeper_id`. `usePage().flash.toast` may hold a notice.
+ * `keeper_id`, `apply` (`POST /libraries/{id}/apply`), `undo` (`POST /batches/{id}/undo`). `decision` and
+ * `action` are also set while an apply or undo has the library. `usePage().flash.toast` may hold a notice.
+ *
+ * Apply and undo are queued: the response only says that. Poll the status until it is no longer busy, then read
+ * the result from `library.last_batch`.
  */
 export interface SharedProps {
     name: string;

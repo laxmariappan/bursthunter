@@ -1,3 +1,4 @@
+pub mod batches;
 pub mod grouping;
 pub mod images;
 pub mod libraries;

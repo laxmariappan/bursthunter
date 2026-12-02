@@ -5,7 +5,7 @@ import type { Library, LibraryProgress, LibraryStatus } from '@/types';
 const POLL_MS = 1000;
 
 export function isBusy(status: LibraryStatus): boolean {
-    return status === 'scanning' || status === 'grouping';
+    return status === 'scanning' || status === 'grouping' || status === 'applying' || status === 'undoing';
 }
 
 const HOME_PROPS = ['libraries'];

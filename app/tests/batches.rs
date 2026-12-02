@@ -1,0 +1,714 @@
+//! Apply and undo on folder libraries made of generated fixtures. Apple Photos is in `albums.rs`.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use app::actions::scanning::{LibraryLock, start_scan};
+use app::jobs::{ApplyBatch, ScanLibrary, UndoBatch};
+use app::models::{
+    Batch, BatchError, BatchStatus, Decision, Group, Library, LibraryKind, LibraryStatus, Photo, Problem,
+};
+use bursthunter_engine::apply::{self, Reject};
+use bursthunter_engine::fixtures::{self, Expected};
+use bursthunter_engine::scan::REVIEW_DIR;
+use laravel::model::{create, update};
+use laravel::queue;
+use laravel::testing::TestResponse;
+use laravel::testing::prelude::*;
+use laravel::time::ToSpan;
+use serde_json::Value;
+use tempfile::TempDir;
+
+const BUSY: &str = "This library is being worked on. Try again when it has finished.";
+
+#[laravel::test]
+async fn apply_moves_the_rejects_and_undo_restores_every_byte(app: Application) -> laravel::Result<()> {
+    let (_tmp, mut library, expected) = scanned().await?;
+    let root = PathBuf::from(&library.path);
+    let before = contents(&root)?;
+    let rejects = expected_rejects(&expected);
+    let size: u64 = rejects.iter().map(|path| before[path].len() as u64).sum();
+    let decided = rows(&library).await?;
+
+    post_apply(&app, &library).await.assert_redirect_back_without_errors();
+
+    let batch = only_batch(&library).await?;
+    assert_eq!(batch.status, BatchStatus::Applied);
+    assert_eq!((batch.files_moved, batch.bytes_moved), (rejects.len() as u64, size));
+    assert_eq!((batch.files_failed, batch.groups_skipped, &batch.error), (0, 0, &None));
+    let manifest = PathBuf::from(batch.manifest_path.clone().unwrap());
+    assert!(manifest.is_file());
+    let folder = manifest.parent().unwrap();
+    for (path, bytes) in &before {
+        if rejects.contains(path) {
+            assert!(!root.join(path).exists(), "{path} is still there");
+            assert_eq!(&fs::read(folder.join(path))?, bytes, "{path}");
+        } else {
+            assert_eq!(&fs::read(root.join(path))?, bytes, "{path}");
+        }
+    }
+    assert_eq!(moved(&library).await?, rejects);
+    library.refresh().await?;
+    assert_eq!(library.status, LibraryStatus::Ready);
+
+    app.get(review(&library))
+        .await
+        .assert_inertia()
+        .equals("groups.total", 0)
+        .equals("library.stats.rejects_pending", 0)
+        .equals("library.last_batch.files_moved", rejects.len())
+        .equals("library.last_batch.bytes_moved", size)
+        .equals("library.last_batch.status", "applied")
+        .equals("library.undo_batch.id", batch.id);
+
+    // A re-scan leaves the moved photos alone.
+    let applied = rows(&library).await?;
+    start_scan(&mut library).await?;
+    assert_eq!(rows(&library).await?, applied);
+    assert_eq!(library.progress_total, 0);
+
+    post_undo(&app, &batch).await.assert_redirect_back_without_errors();
+
+    let batch = only_batch(&library).await?;
+    assert_eq!(batch.status, BatchStatus::Undone);
+    assert!(batch.undone_at.is_some());
+    assert_eq!((&batch.error, batch.error_kind), (&None, None));
+    let mut after = contents(&root)?;
+    after.retain(|path, _| !path.starts_with(REVIEW_DIR));
+    assert!(after == before, "the photos are not as they were");
+    assert!(moved(&library).await?.is_empty());
+    assert_eq!(
+        rows(&library).await?,
+        decided,
+        "decisions and groups survive the round trip"
+    );
+    library.refresh().await?;
+    assert_eq!(library.status, LibraryStatus::Ready);
+
+    start_scan(&mut library).await?;
+    assert_eq!(library.progress_total, 0, "nothing needed analysing again");
+    assert_eq!(rows(&library).await?, decided);
+
+    app.get(review(&library))
+        .await
+        .assert_inertia()
+        .equals("library.undo_batch", Value::Null)
+        .equals("library.last_batch.status", "undone");
+    app.get("/")
+        .await
+        .assert_inertia()
+        .equals("libraries.0.last_batch.id", batch.id);
+
+    refused(
+        post_undo(&app, &batch).await,
+        "undo",
+        "There is nothing to undo in this batch.",
+    );
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn only_one_apply_runs_and_the_library_is_closed_until_it_has(app: Application) -> laravel::Result<()> {
+    let (_tmp, mut library, expected) = scanned().await?;
+    let root = PathBuf::from(&library.path);
+    let before = contents(&root)?;
+    let queue = queue::fake();
+
+    post_apply(&app, &library).await.assert_redirect_back_without_errors();
+    refused(post_apply(&app, &library).await, "apply", BUSY);
+
+    queue.assert_pushed_times::<ApplyBatch>(1);
+    let batch = only_batch(&library).await?;
+    assert_eq!(batch.status, BatchStatus::Applying);
+    library.refresh().await?;
+    assert_eq!(library.status, LibraryStatus::Applying);
+    assert!(contents(&root)? == before, "the request itself moved something");
+
+    let photo = Photo::query()
+        .filter(Photo::decision.eq(Decision::Reject))
+        .first_or_fail()
+        .await?;
+    app.post(format!("/photos/{}/decision", photo.id))
+        .json(json!({ "decision": "keep" }))
+        .await
+        .assert_unprocessable()
+        .assert_invalid(&["decision"]);
+    for action in ["keep_all", "reject_others"] {
+        app.post(format!("/groups/{}/decision", photo.group_id.unwrap()))
+            .json(json!({ "action": action }))
+            .await
+            .assert_unprocessable()
+            .assert_invalid(&["action"]);
+    }
+    assert_eq!(Photo::find_or_fail(photo.id).await?.decision, Decision::Reject);
+    app.patch(format!("/libraries/{}/settings", library.id))
+        .json(json!({ "burst_gap_secs": 1, "similar_threshold": 1 }))
+        .await
+        .assert_unprocessable()
+        .assert_invalid(&["library"]);
+    assert!(!start_scan(&mut library).await?);
+    // A scan job left over from before must not take the library from the apply.
+    app.job(ScanLibrary {
+        library: library.clone(),
+    })
+    .await
+    .assert_deleted();
+
+    // While another process works on the library, the job waits.
+    let lock = LibraryLock::try_acquire(library.id)?.unwrap();
+    app.job(ApplyBatch { batch: batch.clone() }).await.assert_released();
+    refused(post_apply(&app, &library).await, "apply", BUSY);
+    drop(lock);
+
+    app.job(ApplyBatch { batch: batch.clone() }).await.assert_succeeded();
+    let rejects = expected_rejects(&expected);
+    assert_eq!(moved(&library).await?, rejects);
+    let after = contents(&root)?;
+
+    // The same job again, and the same request again.
+    app.job(ApplyBatch { batch: batch.clone() }).await.assert_succeeded();
+    refused(
+        post_apply(&app, &library).await,
+        "apply",
+        "Nothing is marked to reject.",
+    );
+    assert!(contents(&root)? == after);
+    assert_eq!(only_batch(&library).await?.files_moved, rejects.len() as u64);
+
+    post_undo(&app, &batch).await.assert_redirect_back_without_errors();
+    refused(post_undo(&app, &batch).await, "undo", BUSY);
+    refused(post_apply(&app, &library).await, "apply", BUSY);
+    queue.assert_pushed_times::<UndoBatch>(1);
+    assert!(contents(&root)? == after, "the request itself moved something");
+    app.job(UndoBatch { batch: batch.clone() }).await.assert_succeeded();
+    app.job(UndoBatch { batch }).await.assert_succeeded();
+    assert!(moved(&library).await?.is_empty());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_group_with_every_photo_rejected_keeps_them_all(app: Application) -> laravel::Result<()> {
+    let (_tmp, library, expected) = scanned().await?;
+    let root = PathBuf::from(&library.path);
+    let burst = &expected.groups[0];
+    reject(&burst.best).await?;
+
+    app.get(review(&library))
+        .await
+        .assert_inertia()
+        .equals("library.stats.groups_all_rejected", 1);
+
+    post_apply(&app, &library).await.assert_redirect_back_without_errors();
+
+    let batch = only_batch(&library).await?;
+    assert_eq!(batch.status, BatchStatus::Applied);
+    assert_eq!(batch.groups_skipped, 1);
+    for member in &burst.members {
+        assert!(root.join(member).is_file(), "{member} was taken");
+    }
+    let others: Vec<String> = expected_rejects(&expected)
+        .into_iter()
+        .filter(|path| !burst.members.contains(path))
+        .collect();
+    assert_eq!(moved(&library).await?, others);
+
+    // Only that group is left.
+    refused(
+        post_apply(&app, &library).await,
+        "apply",
+        "Every group with rejects has no photo marked to keep. Keep at least one photo in a group.",
+    );
+    assert_eq!(Library::find_or_fail(library.id).await?.status, LibraryStatus::Ready);
+    assert_eq!(Batch::query().count().await?, 1);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn photos_that_changed_stay_and_the_batch_can_still_be_undone(app: Application) -> laravel::Result<()> {
+    let (_tmp, library, expected) = scanned().await?;
+    let root = PathBuf::from(&library.path);
+    let burst = &expected.groups[0];
+    let changed = burst.members.iter().find(|path| **path != burst.best).unwrap();
+    fs::write(root.join(changed), b"edited since the scan")?;
+    // And the keeper of another group is gone: its group must not lose the rest.
+    let other = &expected.groups[1];
+    fs::remove_file(root.join(&other.best))?;
+    let before = contents(&root)?;
+
+    post_apply(&app, &library).await.assert_redirect_back_without_errors();
+
+    let batch = only_batch(&library).await?;
+    assert_eq!(batch.status, BatchStatus::Partial);
+    assert_eq!(batch.error_kind, Some(BatchError::FilesFailed));
+    assert_eq!(batch.groups_skipped, 1);
+    let left = other.members.len() - 1;
+    assert_eq!(batch.files_failed as usize, left + 1);
+    assert_eq!(batch.problems.0.len(), left + 1);
+    assert!(problem_paths(&batch.problems.0).contains(changed));
+    assert_eq!(fs::read(root.join(changed))?, b"edited since the scan");
+    for member in other.members.iter().filter(|path| **path != other.best) {
+        assert!(root.join(member).is_file(), "{member} was taken");
+    }
+    let expected_moved: Vec<String> = expected_rejects(&expected)
+        .into_iter()
+        .filter(|path| path != changed && !other.members.contains(path))
+        .collect();
+    assert_eq!(moved(&library).await?, expected_moved);
+    assert_eq!(batch.files_moved as usize, expected_moved.len());
+
+    post_undo(&app, &batch).await.assert_redirect_back_without_errors();
+
+    assert_eq!(only_batch(&library).await?.status, BatchStatus::Undone);
+    let mut after = contents(&root)?;
+    after.retain(|path, _| !path.starts_with(REVIEW_DIR));
+    assert!(after == before);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn undo_refuses_when_something_is_in_the_way(app: Application) -> laravel::Result<()> {
+    let (_tmp, mut library, expected) = scanned().await?;
+    let root = PathBuf::from(&library.path);
+    let before = contents(&root)?;
+    let rejects = expected_rejects(&expected);
+    post_apply(&app, &library).await.assert_redirect();
+    let batch = only_batch(&library).await?;
+    let taken = &rejects[0];
+    fs::write(root.join(taken), b"another file")?;
+    // A re-scan does not take the newcomer for the moved photo.
+    start_scan(&mut library).await?;
+    assert_eq!(moved(&library).await?, rejects);
+    let applied = contents(&root)?;
+
+    post_undo(&app, &batch).await.assert_redirect_back_without_errors();
+
+    assert!(contents(&root)? == applied, "a refused undo moved something");
+    let batch = only_batch(&library).await?;
+    assert_eq!(batch.status, BatchStatus::Applied);
+    assert_eq!(batch.error_kind, Some(BatchError::Conflicts));
+    assert_eq!(problem_paths(&batch.problems.0), std::slice::from_ref(taken));
+    assert_eq!(moved(&library).await?, rejects);
+    library.refresh().await?;
+    assert_eq!(library.status, LibraryStatus::Ready);
+    app.get(review(&library))
+        .await
+        .assert_inertia()
+        .equals("library.undo_batch.error_kind", "conflicts")
+        .equals("library.undo_batch.problems.0.path", taken.as_str());
+
+    fs::remove_file(root.join(taken))?;
+    post_undo(&app, &batch).await.assert_redirect_back_without_errors();
+
+    let batch = only_batch(&library).await?;
+    assert_eq!((batch.status, batch.error_kind), (BatchStatus::Undone, None));
+    assert!(batch.problems.0.is_empty());
+    let mut after = contents(&root)?;
+    after.retain(|path, _| !path.starts_with(REVIEW_DIR));
+    assert!(after == before);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn only_the_last_batch_can_be_undone(app: Application) -> laravel::Result<()> {
+    let (_tmp, library, expected) = scanned().await?;
+    let root = PathBuf::from(&library.path);
+    let before = contents(&root)?;
+    let later = &expected.groups[0];
+    let held: Vec<&String> = later.members.iter().filter(|path| **path != later.best).collect();
+    for path in &held {
+        decide(path, Decision::Keep).await?;
+    }
+    post_apply(&app, &library).await.assert_redirect_back_without_errors();
+    for path in &held {
+        decide(path, Decision::Reject).await?;
+    }
+    post_apply(&app, &library).await.assert_redirect_back_without_errors();
+    let batches = Batch::query().order_by(Batch::id).get().await?;
+    assert_eq!(batches.len(), 2);
+
+    refused(
+        post_undo(&app, &batches[0]).await,
+        "undo",
+        "Only the last batch of a library can be undone. Undo the newer one first.",
+    );
+    assert_eq!(moved(&library).await?, expected_rejects(&expected));
+
+    post_undo(&app, &batches[1]).await.assert_redirect_back_without_errors();
+    assert_eq!(
+        moved(&library).await?.len(),
+        expected_rejects(&expected).len() - held.len()
+    );
+    post_undo(&app, &batches[0]).await.assert_redirect_back_without_errors();
+
+    assert!(moved(&library).await?.is_empty());
+    let mut after = contents(&root)?;
+    after.retain(|path, _| !path.starts_with(REVIEW_DIR));
+    assert!(after == before);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_apply_cut_short_is_read_back_from_its_manifest(app: Application) -> laravel::Result<()> {
+    let (_tmp, library, expected) = scanned().await?;
+    let root = PathBuf::from(&library.path);
+    let before = contents(&root)?;
+    let (batch, done) = cut_short(&library, &expected).await?;
+    let half = contents(&root)?;
+
+    // The queue takes the job up again.
+    app.job(ApplyBatch { batch: batch.clone() })
+        .attempt(2)
+        .await
+        .assert_succeeded();
+
+    assert!(contents(&root)? == half, "a job taken up again moved something");
+    let batch = Batch::find_or_fail(batch.id).await?;
+    assert_eq!(batch.status, BatchStatus::Partial);
+    assert_eq!(batch.error_kind, Some(BatchError::Interrupted));
+    assert_eq!(batch.files_moved as usize, done.len());
+    assert_eq!(moved(&library).await?, done);
+    assert_eq!(Library::find_or_fail(library.id).await?.status, LibraryStatus::Ready);
+
+    post_undo(&app, &batch).await.assert_redirect_back_without_errors();
+
+    assert_eq!(only_batch(&library).await?.status, BatchStatus::Undone);
+    let mut after = contents(&root)?;
+    after.retain(|path, _| !path.starts_with(REVIEW_DIR));
+    assert!(after == before);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_cut_short_apply_waits_for_a_library_that_is_away(app: Application) -> laravel::Result<()> {
+    let (tmp, mut library, expected) = scanned().await?;
+    let (batch, done) = cut_short(&library, &expected).await?;
+    let aside = tmp.path().join("unplugged");
+    fs::rename(&library.path, &aside)?;
+
+    app.job(ApplyBatch { batch: batch.clone() })
+        .attempt(2)
+        .await
+        .assert_succeeded();
+
+    let batch = Batch::find_or_fail(batch.id).await?;
+    assert_eq!(batch.status, BatchStatus::Applying);
+    assert_eq!(batch.error_kind, Some(BatchError::LibraryNotFound));
+    assert!(batch.is_undoable());
+    // A scan must not take the photos it cannot account for as gone.
+    library.refresh().await?;
+    start_scan(&mut library).await?;
+    assert_eq!(library.status, LibraryStatus::Error);
+    assert_eq!(library.photos().count().await?, expected.files.len() as u64);
+
+    fs::rename(&aside, &library.path)?;
+    post_undo(&app, &batch).await.assert_redirect_back_without_errors();
+
+    assert_eq!(only_batch(&library).await?.status, BatchStatus::Undone);
+    assert!(done.iter().all(|path| Path::new(&library.path).join(path).is_file()));
+    // What the last scan said about the library stays until the next one.
+    library.refresh().await?;
+    assert_eq!(library.status, LibraryStatus::Error);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_scan_after_a_lost_apply_does_not_forget_the_moved_photos(app: Application) -> laravel::Result<()> {
+    let (_tmp, mut library, expected) = scanned().await?;
+    let (batch, done) = cut_short(&library, &expected).await?;
+    // Nothing has been heard of the job for long enough: the user scans.
+    app.travel(1.hours());
+    library.refresh().await?;
+
+    assert!(start_scan(&mut library).await?);
+
+    assert_eq!(library.status, LibraryStatus::Ready);
+    assert_eq!(library.photos().count().await?, expected.files.len() as u64);
+    assert_eq!(moved(&library).await?, done);
+    let batch = Batch::find_or_fail(batch.id).await?;
+    assert_eq!(batch.status, BatchStatus::Partial);
+    app.get(review(&library))
+        .await
+        .assert_inertia()
+        .equals("library.undo_batch.id", batch.id);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_queued_apply_is_dropped_if_the_library_was_taken_over(app: Application) -> laravel::Result<()> {
+    let (_tmp, mut library, _) = scanned().await?;
+    let root = PathBuf::from(&library.path);
+    let before = contents(&root)?;
+    let queue = queue::fake();
+    post_apply(&app, &library).await.assert_redirect();
+    let batch = only_batch(&library).await?;
+    app.travel(1.hours());
+    library.refresh().await?;
+    assert!(start_scan(&mut library).await?);
+
+    app.job(ApplyBatch { batch: batch.clone() }).await.assert_succeeded();
+
+    assert!(contents(&root)? == before);
+    let batch = Batch::find_or_fail(batch.id).await?;
+    assert_eq!(batch.error_kind, Some(BatchError::Cancelled));
+    assert!(!batch.is_undoable());
+    assert_eq!(Library::find_or_fail(library.id).await?.status, LibraryStatus::Scanning);
+    queue.assert_pushed_times::<ScanLibrary>(1);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_library_that_has_gone_is_reported_and_nothing_is_marked(app: Application) -> laravel::Result<()> {
+    let (tmp, library, _) = scanned().await?;
+    let aside = tmp.path().join("unplugged");
+    fs::rename(&library.path, &aside)?;
+
+    post_apply(&app, &library).await.assert_redirect_back_without_errors();
+
+    let batch = only_batch(&library).await?;
+    assert_eq!(batch.status, BatchStatus::Partial);
+    assert_eq!(batch.error_kind, Some(BatchError::LibraryNotFound));
+    assert_eq!((batch.files_moved, &batch.manifest_path), (0, &None));
+    assert!(moved(&library).await?.is_empty());
+    assert_eq!(Library::find_or_fail(library.id).await?.status, LibraryStatus::Ready);
+    refused(
+        post_undo(&app, &batch).await,
+        "undo",
+        "There is nothing to undo in this batch.",
+    );
+
+    // And one that goes between apply and undo stays undoable.
+    fs::rename(&aside, &library.path)?;
+    post_apply(&app, &library).await.assert_redirect_back_without_errors();
+    let batch = Batch::query().order_by(Batch::id.desc()).first_or_fail().await?;
+    fs::rename(&library.path, &aside)?;
+    post_undo(&app, &batch).await.assert_redirect_back_without_errors();
+    let batch = Batch::find_or_fail(batch.id).await?;
+    assert_eq!(batch.error_kind, Some(BatchError::LibraryNotFound));
+    assert!(batch.is_undoable());
+    assert!(!moved(&library).await?.is_empty());
+
+    fs::rename(&aside, &library.path)?;
+    post_undo(&app, &batch).await.assert_redirect_back_without_errors();
+    assert!(moved(&library).await?.is_empty());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_reject_deleted_from_the_review_folder_loses_its_row(app: Application) -> laravel::Result<()> {
+    let (_tmp, library, expected) = scanned().await?;
+    post_apply(&app, &library).await.assert_redirect();
+    let batch = only_batch(&library).await?;
+    let gone = &expected_rejects(&expected)[0];
+    let folder = PathBuf::from(batch.manifest_path.clone().unwrap());
+    fs::remove_file(folder.parent().unwrap().join(gone))?;
+
+    post_undo(&app, &batch).await.assert_redirect_back_without_errors();
+
+    assert_eq!(only_batch(&library).await?.status, BatchStatus::Undone);
+    assert!(moved(&library).await?.is_empty());
+    assert_eq!(library.photos().count().await?, expected.files.len() as u64 - 1);
+    for group in library.groups().get().await? {
+        assert_eq!(group.photos().count().await?, u64::from(group.size));
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn apply_and_undo_check_who_asks_and_what_for(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let library = Library::factory().create().await?;
+    refused(
+        post_apply(&app, &library).await,
+        "apply",
+        "Scan this library again before applying.",
+    );
+    let mut library = library;
+    update!(library {
+        status: LibraryStatus::Ready
+    })
+    .await?;
+    refused(
+        post_apply(&app, &library).await,
+        "apply",
+        "Nothing is marked to reject.",
+    );
+    assert_eq!(Library::find_or_fail(library.id).await?.status, LibraryStatus::Ready);
+
+    app.post("/libraries/999999/apply").await.assert_not_found();
+    app.post("/batches/999999/undo").await.assert_not_found();
+    let batch = create!(Batch { library: &library }).await?;
+    for url in [
+        format!("/libraries/{}/apply", library.id),
+        format!("/batches/{}/undo", batch.id),
+    ] {
+        app.post(url)
+            .header("sec-fetch-site", "cross-site")
+            .await
+            .assert_status(419);
+    }
+    app.get(format!("/libraries/{}/apply", library.id))
+        .await
+        .assert_status(405);
+    queue.assert_nothing_pushed();
+    assert_eq!(Batch::query().count().await?, 1);
+
+    Ok(())
+}
+
+async fn post_apply(app: &Application, library: &Library) -> TestResponse {
+    app.post(format!("/libraries/{}/apply", library.id))
+        .header("accept", "application/json")
+        .from("/")
+        .await
+}
+
+async fn post_undo(app: &Application, batch: &Batch) -> TestResponse {
+    app.post(format!("/batches/{}/undo", batch.id))
+        .header("accept", "application/json")
+        .from("/")
+        .await
+}
+
+fn refused(response: TestResponse, key: &str, message: &str) {
+    response
+        .assert_unprocessable()
+        .assert_invalid_messages(&[(key, message)]);
+}
+
+async fn scanned() -> laravel::Result<(TempDir, Library, Expected)> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().join("set");
+    let expected = fixtures::generate(&root)?;
+    let mut library = create!(Library {
+        kind: LibraryKind::Folder,
+        path: fs::canonicalize(&root)?.to_string_lossy().into_owned(),
+        name: "fixtures",
+    })
+    .await?;
+    start_scan(&mut library).await?;
+    Ok((tmp, library, expected))
+}
+
+/// The state a process leaves that died after moving all but one reject, before saving anything.
+async fn cut_short(library: &Library, expected: &Expected) -> laravel::Result<(Batch, Vec<String>)> {
+    let mut batch = create!(Batch { library: library }).await?;
+    let mut ready = library.clone();
+    update!(ready {
+        status: LibraryStatus::Applying
+    })
+    .await?;
+    let mut done = expected_rejects(expected);
+    let mut rejects = Vec::new();
+    for path in &done {
+        let analysis = photo(path).await?.analysis()?;
+        rejects.push(Reject {
+            rel_path: path.into(),
+            stamp: analysis.stamp,
+            content_hash: analysis.content_hash,
+        });
+    }
+    let root = Path::new(&library.path);
+    let report = apply::apply(root, &rejects)?;
+    let manifest = report.manifest_path.unwrap();
+    let last = done.pop().unwrap();
+    fs::rename(manifest.parent().unwrap().join(&last), root.join(&last))?;
+    update!(batch {
+        manifest_path: manifest.to_string_lossy().into_owned()
+    })
+    .await?;
+    Ok((batch, done))
+}
+
+fn expected_rejects(expected: &Expected) -> Vec<String> {
+    let mut rejects: Vec<String> = expected
+        .groups
+        .iter()
+        .flat_map(|group| group.members.iter().filter(|path| **path != group.best))
+        .cloned()
+        .collect();
+    rejects.sort();
+    rejects
+}
+
+async fn photo(rel_path: &str) -> laravel::Result<Photo> {
+    Photo::query()
+        .filter(Photo::rel_path.eq(rel_path))
+        .first_or_fail()
+        .await
+}
+
+async fn decide(rel_path: &str, decision: Decision) -> laravel::Result<()> {
+    let mut photo = photo(rel_path).await?;
+    update!(photo { decision: decision }).await?;
+    Ok(())
+}
+
+async fn reject(rel_path: &str) -> laravel::Result<()> {
+    decide(rel_path, Decision::Reject).await
+}
+
+async fn only_batch(library: &Library) -> laravel::Result<Batch> {
+    assert_eq!(library.batches().count().await?, 1);
+    library.batches().first_or_fail().await
+}
+
+/// Paths of the photos marked as moved, sorted.
+async fn moved(library: &Library) -> laravel::Result<Vec<String>> {
+    let photos = library
+        .photos()
+        .filter(Photo::moved_batch_id.is_not_null())
+        .order_by(Photo::rel_path)
+        .get()
+        .await?;
+    Ok(photos.into_iter().map(|photo| photo.rel_path).collect())
+}
+
+type Row = (i64, Option<i64>, Decision, Option<i64>);
+
+async fn rows(library: &Library) -> laravel::Result<Vec<Row>> {
+    let photos = library.photos().order_by(Photo::id).get().await?;
+    assert!(Group::query().count().await? > 0);
+    Ok(photos
+        .iter()
+        .map(|photo| (photo.id, photo.group_id, photo.decision, photo.moved_batch_id))
+        .collect())
+}
+
+fn problem_paths(problems: &[Problem]) -> Vec<String> {
+    problems.iter().map(|problem| problem.path.clone()).collect()
+}
+
+fn review(library: &Library) -> String {
+    format!("/libraries/{}/review", library.id)
+}
+
+/// Every file below `root`, keyed by relative path.
+fn contents(root: &Path) -> laravel::Result<BTreeMap<String, Vec<u8>>> {
+    let mut found = BTreeMap::new();
+    let mut folders = vec![root.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                let name = path.strip_prefix(root)?.to_string_lossy().into_owned();
+                found.insert(name, fs::read(path)?);
+            }
+        }
+    }
+    Ok(found)
+}

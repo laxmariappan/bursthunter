@@ -12,12 +12,13 @@ use bursthunter_engine::photos_source::PhotosError;
 use bursthunter_engine::scan::ScanError;
 use bursthunter_engine::source::{ChangeStamp, Outcome, Scanned, Source, SourceError, analyze_source};
 use bursthunter_engine::thumbs::{CacheError, ThumbCache};
+use laravel::db::Condition;
 use laravel::model::{create, update};
 use laravel::time::{Dates, ToSpan};
 use laravel::{db, task};
 use tokio::sync::mpsc;
 
-use crate::actions::grouping;
+use crate::actions::{batches, grouping};
 use crate::config::data::DataDir;
 use crate::jobs::{RegroupLibrary, ScanLibrary};
 use crate::models::{Decision, Library, LibraryError, LibraryKind, LibraryStatus, Photo, ScannedPhoto};
@@ -119,19 +120,22 @@ async fn claim(library: &mut Library, status: LibraryStatus) -> laravel::Result<
     if LibraryLock::try_acquire(library.id)?.is_none() {
         return Ok(false);
     }
-    let cutoff = laravel::now().minus(STALLED_AFTER_MINUTES.minutes()).timestamp();
-    let idle = Library::status.is_not_in([LibraryStatus::Scanning, LibraryStatus::Grouping]);
-    let claimed =
-        update!(Library::query().filter(Library::id.eq(library.id) & (idle | Library::updated_at.lt(cutoff))) {
-            status: status,
-            error: None::<String>,
-            error_kind: None::<LibraryError>,
-            progress_done: 0_u64,
-            progress_total: 0_u64,
-        })
-        .await?;
+    let claimed = update!(Library::query().filter(Library::id.eq(library.id) & claimable()) {
+        status: status,
+        error: None::<String>,
+        error_kind: None::<LibraryError>,
+        progress_done: 0_u64,
+        progress_total: 0_u64,
+    })
+    .await?;
     library.refresh().await?;
     Ok(claimed == 1)
+}
+
+/// Not busy, or busy for so long without a sign of life that the work seems lost.
+pub(crate) fn claimable() -> Condition {
+    let cutoff = laravel::now().minus(STALLED_AFTER_MINUTES.minutes()).timestamp();
+    Library::status.is_not_in(LibraryStatus::BUSY) | Library::updated_at.lt(cutoff)
 }
 
 /// Records that the work ended without a result, unless someone else is working on the library by now.
@@ -141,6 +145,7 @@ pub async fn give_up(library_id: i64) -> laravel::Result<()> {
     };
     if let Some(mut library) = Library::find(library_id).await?
         && library.status.is_busy()
+        && !library.status.changes_files()
     {
         record_failure(&mut library, &Failure::unexpected()).await?;
     }
@@ -158,6 +163,10 @@ pub async fn scan(library: &mut Library, lock: LibraryLock) -> laravel::Result<(
         progress_total: 0_u64,
     })
     .await?;
+    // Before the rows are read: photos moved by an apply that was cut short must not be taken for gone.
+    if !batches::recover(library, None).await? {
+        return record_failure(library, &Failure::not_found()).await;
+    }
 
     let previous: HashMap<String, ChangeStamp> = library
         .photos()
@@ -215,6 +224,7 @@ pub async fn regroup(library: &mut Library, _lock: LibraryLock) -> laravel::Resu
         status: LibraryStatus::Grouping
     })
     .await?;
+    batches::recover(library, None).await?;
     let current = &*library;
     db::transaction_with_attempts(SAVE_ATTEMPTS, async |_tx| {
         grouping::regroup(current).await?;

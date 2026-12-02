@@ -193,6 +193,23 @@ Handlers in `app/src/http/handlers/`, one module per resource; page props are ty
 - A photo moved out of a folder library: `/full` is 404, `/thumb` is served while cached. Anything unavailable or refused is 404.
 - Headers: `Cache-Control: private, no-cache` with an `ETag` (304), `nosniff`, `Cross-Origin-Resource-Policy: same-origin`. No range requests.
 
+## Apply and undo endpoints (T4.4)
+`POST /libraries/{library}/apply` and `POST /batches/{batch}/undo`; logic in `app/src/actions/batches.rs`, jobs `ApplyBatch` and `UndoBatch`.
+
+- **Queued, always:** apply and undo read every file, and Photos can take many minutes. The request claims the library (`applying` or `undoing`, new statuses), inserts the batch and returns. One queue worker: they wait behind a running scan.
+- While claimed, decisions, scans and settings are refused. A left-over scan or regroup job that finds the library claimed is dropped. Apply needs status `ready`.
+- The batch row is inserted by the request; the manifest path (`apply_recorded`) and each album are saved before use. The engine's blocking thread asks the async side to save and waits.
+- **Cut short:** a batch still `applying` while its lock is free is read back, never continued: new engine `apply::moved` lists what left, those rows are marked, the batch is `partial` / `interrupted`. This runs when the job is retried, and before any scan, regroup, apply or undo, so a scan cannot drop moved rows. If the library cannot be reached it stays `applying`.
+- A claim older than 10 minutes with a free lock is stalled: a scan or undo may take it over, and the queued apply then cancels itself. This can happen to an apply waiting behind a long scan.
+- **A group is never emptied:** apply takes unmoved `reject` photos of groups with two or more unmoved photos. A group with all of them rejected is left alone (`batches.groups_skipped`, `stats.groups_all_rejected`). In folders a group is also left alone unless a photo it keeps is still on disk with the scanned size and time.
+- Rows get `moved_batch_id` when moved or, in Photos, when added to the review album. Undo clears it and regroups; rows of rejects the user deleted from the review folder are removed.
+- Only the newest batch with a manifest or album that is not `undone` can be undone. A batch that moved nothing and made no album does not count.
+- Conflicts and failures are kept on the batch (`error_kind`, `error`, first 100 `problems`). Conflicts move nothing and leave the status as it was.
+- **Photos:** if Photos knows none of the photos, the empty albums are removed at once (`remove_empty`); any that cannot be removed stay on the batch. Undo removes albums one at a time and stays `partial` while any is not found. **Limit:** a user who deletes an album inside Photos can never complete that undo, and its rows stay marked.
+- `PhotosAutomation` (`app/src/services/`) holds the script runner. `BURSTHUNTER_PHOTOS_AUTOMATION=false` makes every script fail; tests set it and swap in a fake. Live checks must set it too.
+- Checked live on generated fixtures with a temporary data directory and the queue worker: apply moved 15 photos, undo left the library byte-identical, requests answered in about 5 ms. The Photos flow ran only against the fake.
+- The migration changes the `libraries.status` check, which rebuilds the table in SQLite; checked on a database with rows: nothing was lost.
+
 ## Progress transport
 (filled by T4.5: broadcasting or polling, and why)
 

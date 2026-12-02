@@ -36,7 +36,7 @@ export default function LibraryCard({ library }: { library: Library }) {
 
             {busy && progress.stalled && (
                 <p role="alert" className={alert}>
-                    The scan seems to have stopped. You can safely start it again.
+                    The work on this library seems to have stopped. You can safely start a scan.
                 </p>
             )}
 
@@ -130,6 +130,8 @@ function ProgressBar({ progress }: { progress: LibraryProgress }) {
 
     let label = 'Looking for new photos…';
     if (status === 'grouping') label = 'Grouping similar shots…';
+    if (status === 'applying') label = 'Applying your rejects…';
+    if (status === 'undoing') label = 'Undoing the last apply…';
     if (counted) label = `Analysing ${formatCount(done)} of ${plural(total, 'new or changed photo')}`;
 
     return (

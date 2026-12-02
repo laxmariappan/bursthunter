@@ -1,13 +1,16 @@
 //! Adding libraries, and how a library is described to the pages. Keep `resources/js/types/index.ts` in step.
 
 use laravel::prelude::*;
+use laravel::time::Timestamp;
 use laravel::validation::invalid;
 use serde::Serialize;
 
 use crate::actions::libraries::{self, Refusal};
-use crate::actions::scanning;
+use crate::actions::{batches, scanning};
 use crate::http::handlers::home;
-use crate::models::{Decision, Group, Library, LibraryError, LibraryKind, LibraryStatus, Photo};
+use crate::models::{
+    Batch, BatchError, BatchStatus, Decision, Group, Library, LibraryError, LibraryKind, LibraryStatus, Photo, Problem,
+};
 
 #[laravel::input]
 #[validate(anyone)]
@@ -73,6 +76,46 @@ pub struct LibraryStats {
     groups: u64,
     rejects_pending: u64,
     reclaimable_bytes: u64,
+    /// Of `groups`, those with every photo rejected, which apply leaves alone.
+    groups_all_rejected: u64,
+}
+
+/// What an apply, and perhaps its undo, did.
+#[derive(Serialize)]
+pub struct BatchSummary {
+    id: i64,
+    status: BatchStatus,
+    /// Moved or, in Apple Photos, added to the review album.
+    files_moved: u64,
+    bytes_moved: u64,
+    files_failed: u64,
+    groups_skipped: u64,
+    error: Option<String>,
+    error_kind: Option<BatchError>,
+    problems: Vec<Problem>,
+    /// Names of the albums BurstHunter made.
+    albums: Vec<String>,
+    created_at: Timestamp,
+    undone_at: Option<Timestamp>,
+}
+
+impl BatchSummary {
+    fn of(batch: Batch) -> Self {
+        Self {
+            id: batch.id,
+            status: batch.status,
+            files_moved: batch.files_moved,
+            bytes_moved: batch.bytes_moved,
+            files_failed: batch.files_failed,
+            groups_skipped: batch.groups_skipped,
+            error: batch.error,
+            error_kind: batch.error_kind,
+            problems: batch.problems.0,
+            albums: batch.albums.0.into_iter().map(|album| album.name).collect(),
+            created_at: batch.created_at,
+            undone_at: batch.undone_at,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -85,6 +128,10 @@ pub struct LibrarySummary {
     burst_gap_secs: u32,
     similar_threshold: u32,
     stats: LibraryStats,
+    /// The batch last worked on: its result.
+    last_batch: Option<BatchSummary>,
+    /// The batch that undo would take back (PRD F10).
+    undo_batch: Option<BatchSummary>,
 }
 
 impl LibrarySummary {
@@ -97,7 +144,24 @@ impl LibrarySummary {
             groups: library.groups().filter(Group::reviewable()).count().await?,
             rejects_pending: rejects().count().await?,
             reclaimable_bytes: u64::try_from(reclaimable.unwrap_or(0))?,
+            groups_all_rejected: library
+                .groups()
+                .filter(
+                    Group::reviewable()
+                        & Group::photos
+                            .count_where(Photo::moved_batch_id.is_null() & Photo::decision.ne(Decision::Reject))
+                            .eq(0),
+                )
+                .count()
+                .await?,
         };
+        let last_batch = library
+            .batches()
+            .order_by(Batch::updated_at.desc())
+            .order_by(Batch::id.desc())
+            .first()
+            .await?;
+        let undo_batch = batches::undoable(&library).await?;
 
         Ok(Self {
             progress: LibraryProgress::of(&library)?,
@@ -107,6 +171,8 @@ impl LibrarySummary {
             name: library.name,
             path: library.path,
             stats,
+            last_batch: last_batch.map(BatchSummary::of),
+            undo_batch: undo_batch.map(BatchSummary::of),
         })
     }
 }

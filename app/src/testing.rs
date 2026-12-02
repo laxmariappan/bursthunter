@@ -24,6 +24,8 @@ pub fn configure() -> ApplicationBuilder {
             ("APP_DEBUG", "true"),
             ("BCRYPT_ROUNDS", "4"),
             ("BROADCAST_CONNECTION", "discard"),
+            // Never the real Photos app. A test of albums swaps in a fake runner.
+            ("BURSTHUNTER_PHOTOS_AUTOMATION", "false"),
             // Never the real data directory, whatever the build or the shell says...
             ("BURSTHUNTER_DATA_DIR", data.as_str()),
             ("CACHE_STORE", "memory"),

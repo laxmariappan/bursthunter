@@ -863,3 +863,35 @@ fn nothing_moves_if_the_batch_cannot_be_recorded() {
     now.retain(|name, _| !name.ends_with("manifest.json"));
     assert_eq!(now, before);
 }
+
+#[test]
+fn moved_tells_which_photos_of_a_batch_have_left() {
+    let library = library();
+    let rejects = [
+        library.photo("a.png", 1),
+        library.photo("sub/b.png", 2),
+        library.photo("c.png", 3),
+        library.photo("d.png", 4),
+    ];
+    let report = apply::apply(&library.root, &rejects).unwrap();
+    let manifest = report.manifest_path.unwrap();
+    let batch = manifest.parent().unwrap().to_path_buf();
+    // As if apply had been cut short before `c`; `d` has a new file at its place since.
+    fs::rename(batch.join("c.png"), library.root.join("c.png")).unwrap();
+    fs::write(library.root.join("d.png"), photo_bytes(9)).unwrap();
+
+    let moved = apply::moved(&library.root, &manifest).unwrap();
+
+    let paths: Vec<&Path> = moved.iter().map(|photo| photo.rel_path.as_path()).collect();
+    assert_eq!(paths, [Path::new("a.png"), Path::new("sub/b.png"), Path::new("d.png")]);
+    assert_eq!(moved[0].size, rejects[0].stamp.size);
+    assert!(batch.join("a.png").is_file() && !library.root.join("a.png").exists());
+    assert!(matches!(
+        apply::moved(&library.root, &batch.join("nothing.json")),
+        Err(UndoError::Manifest { .. })
+    ));
+    assert!(matches!(
+        apply::moved(&library.root.join("gone"), &manifest),
+        Err(UndoError::Library { .. })
+    ));
+}

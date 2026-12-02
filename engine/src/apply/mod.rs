@@ -187,6 +187,48 @@ pub fn undo(library: &Path, manifest_path: &Path) -> Result<UndoReport, UndoErro
     undo_with(library, manifest_path, &Primitives::SYSTEM)
 }
 
+/// A photo of a batch that is no longer at its place, but in the batch's folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Moved {
+    /// Relative to the library root.
+    pub rel_path: PathBuf,
+    /// In bytes, as the manifest has it.
+    pub size: u64,
+}
+
+/// Which photos of a batch have been moved, in the order of the manifest: what a caller needs to put its records
+/// right after an [`apply`] that was cut short. Changes nothing. Takes the same care as [`undo`] with the
+/// manifest, and likewise reads the photos to check them.
+pub fn moved(library: &Path, manifest_path: &Path) -> Result<Vec<Moved>, UndoError> {
+    let (real, root) = open_for_undo(library)?;
+    let (manifest, batch) = manifest::open(&real, &root, manifest_path).map_err(|reason| UndoError::Manifest {
+        path: manifest_path.to_path_buf(),
+        reason,
+    })?;
+    let left: Vec<bool> = manifest
+        .files
+        .par_iter()
+        .map(|record| match examine(&root, &batch, record) {
+            Ok(Step::Restore(_)) => true,
+            Ok(Step::InPlace | Step::Missing) => false,
+            // Something is in the way of undoing it. It has left if the batch folder holds anything under its name.
+            Err(_) => safe_parts(Path::new(&record.from))
+                .and_then(|(folders, name)| Ok(fsops::look(&batch, &folders, &name)?.is_some()))
+                .unwrap_or(false),
+        })
+        .collect();
+    Ok(manifest
+        .files
+        .iter()
+        .zip(left)
+        .filter(|(_, left)| *left)
+        .map(|(record, _)| Moved {
+            rel_path: PathBuf::from(&record.from),
+            size: record.size,
+        })
+        .collect())
+}
+
 /// Why a library may not be operated on, or could not be opened.
 enum Refusal {
     Forbidden(&'static str),
@@ -414,8 +456,8 @@ fn examine(root: &Dir, batch: &Dir, record: &Record) -> Result<Step, FileError> 
     }
 }
 
-fn undo_with(library: &Path, manifest_path: &Path, primitives: &Primitives) -> Result<UndoReport, UndoError> {
-    let (real, root) = open_library(library).map_err(|refusal| match refusal {
+fn open_for_undo(library: &Path) -> Result<(PathBuf, Dir), UndoError> {
+    open_library(library).map_err(|refusal| match refusal {
         Refusal::Forbidden(reason) => UndoError::Forbidden {
             path: library.to_path_buf(),
             reason,
@@ -424,7 +466,11 @@ fn undo_with(library: &Path, manifest_path: &Path, primitives: &Primitives) -> R
             path: library.to_path_buf(),
             source,
         },
-    })?;
+    })
+}
+
+fn undo_with(library: &Path, manifest_path: &Path, primitives: &Primitives) -> Result<UndoReport, UndoError> {
+    let (real, root) = open_for_undo(library)?;
     let (manifest, batch) = manifest::open(&real, &root, manifest_path).map_err(|reason| UndoError::Manifest {
         path: manifest_path.to_path_buf(),
         reason,

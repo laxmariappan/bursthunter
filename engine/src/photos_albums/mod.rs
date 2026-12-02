@@ -131,6 +131,12 @@ pub struct CreatedAlbum {
     pub kind: AlbumKind,
 }
 
+/// The date in the machine's time zone at `unix_seconds`, for the names of albums. `None` if out of range.
+pub fn local_date(unix_seconds: i64) -> Option<Date> {
+    let instant = jiff::Timestamp::from_second(unix_seconds).ok()?;
+    Some(instant.to_zoned_datetime(jiff::tz::TimeZone::system()).date())
+}
+
 pub fn create_script(kind: AlbumKind, date: Date) -> Script {
     Script::new(CREATE, vec![kind.album_name(date)])
 }

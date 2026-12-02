@@ -18,6 +18,38 @@ pub enum BatchStatus {
     Undone,
 }
 
+/// Why the last apply or undo of a batch did not do all of its work.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum BatchError {
+    /// Apply was cut short after it had started.
+    Interrupted,
+    /// Apply never got to move anything.
+    Cancelled,
+    /// Some photos could not be moved.
+    FilesFailed,
+    /// Undo moved nothing, because files are in the way.
+    Conflicts,
+    LibraryNotFound,
+    /// Apple Photos: macOS does not let BurstHunter control Photos (PRD P5).
+    NotAuthorized,
+    NotResponding,
+    /// Photos knew none of the photos: it probably has another library open.
+    NothingFound,
+    PartlyFound,
+    /// Undo did not find the albums in the library Photos has open.
+    AlbumsGone,
+    Failed,
+}
+
+/// A photo that apply or undo could not deal with.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Problem {
+    /// Relative to the library.
+    pub path: String,
+    pub reason: String,
+}
+
 #[model]
 pub struct Batch {
     pub id: i64,
@@ -36,7 +68,15 @@ pub struct Batch {
     pub bytes_moved: u64,
     #[default]
     pub files_failed: u64,
+    /// Groups apply left alone, so that it never takes every photo of one.
+    #[default]
+    pub groups_skipped: u64,
+    /// A message for the user.
     pub error: Option<String>,
+    pub error_kind: Option<BatchError>,
+    /// The first of the photos that failed.
+    #[default]
+    pub problems: Json<Vec<Problem>>,
     pub undone_at: Option<Timestamp>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
@@ -48,6 +88,11 @@ pub struct Batch {
 }
 
 impl Batch {
+    /// Whether it left anything to take back. An apply that moved and made nothing did not.
+    pub fn is_undoable(&self) -> bool {
+        self.status != BatchStatus::Undone && (self.manifest_path.is_some() || !self.albums.0.is_empty())
+    }
+
     /// Call before adding anything to `album`, so that undo can always find it.
     pub async fn record_album(&mut self, album: CreatedAlbum) -> laravel::Result<()> {
         let mut albums = self.albums.clone();

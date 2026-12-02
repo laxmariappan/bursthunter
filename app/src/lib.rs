@@ -11,6 +11,7 @@ pub mod listeners;
 pub mod models;
 pub mod release;
 pub mod routes;
+pub mod services;
 pub mod testing;
 pub mod worker;
 
