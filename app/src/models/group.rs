@@ -1,4 +1,5 @@
 use bursthunter_engine::group as engine;
+use laravel::db::Condition;
 use laravel::model::{BelongsTo, Faker, HasMany, IntoCreate, create, factory, model};
 use laravel::prelude::*;
 use laravel::time::Timestamp;
@@ -39,6 +40,13 @@ pub struct Group {
     pub best_photo: BelongsTo<Option<Photo>>,
     #[has_many]
     pub photos: HasMany<Photo>,
+}
+
+impl Group {
+    /// Has something to choose between: moved photos may have left a group with one.
+    pub fn reviewable() -> Condition {
+        Group::photos.count_where(Photo::moved_batch_id.is_null()).ge(2)
+    }
 }
 
 #[factory(Group)]

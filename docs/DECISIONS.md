@@ -172,6 +172,18 @@ Jobs `ScanLibrary` and `RegroupLibrary` (`app/src/jobs/libraries.rs`); logic in 
 - `laravel dev` / `npm run dev` run their own worker (`development.md`, `queues.md`); `package.json` `dev:server` sets `BURSTHUNTER_WORKER=false`. Not checked live under `laravel dev`; a second worker would be harmless.
 - Checked with the release binary and a temporary `HOME`: the worker started, and was gone after both SIGTERM and SIGKILL of the server.
 
+## Routes (T4.2)
+Handlers in `app/src/http/handlers/`, one module per resource; page props are typed for the frontend in `app/resources/js/types/index.ts` (which also lists the requests and error keys). Settings are `PATCH /libraries/{library}/settings` (not in the PRD table).
+
+- Adding (`actions/libraries.rs`): absolute path (no `~`), canonical, a readable folder, unique by path and file identity. Folder kind refuses anything in a `*.photoslibrary`; Photos kind needs a readable `database/Photos.sqlite` (opened, not read). A permission error sets `errors.permission_denied` besides `errors.path` (P4).
+- A library that contains, or is inside, the app data directory is refused. So in a debug build, fixtures under `.bursthunter-data/` cannot be added unless `BURSTHUNTER_DATA_DIR` points elsewhere (a sibling folder works).
+- Decisions apply only to photos in a group and not moved, so apply never takes anything review did not offer. `reject_others` without `keeper_id` keeps the only photo marked keep, else the best shot. Keys 1 to 9 send `keeper_id`.
+- Settings: refused while the library is busy; a library with no photos is saved without a regroup.
+- Review pages hold 20 groups with two or more unmoved photos, ordered by group id.
+- Smoke test, JSON review: `GET /libraries/{id}/review` with `X-Inertia: true` answers `409` with an `x-inertia-version` header; repeat with `X-Inertia-Version: <that>` for the page as JSON (`props.groups`, `props.library`). `GET /` the same way lists library ids. Other JSON: `/libraries/{id}/status`.
+- Smoke test, POST/PATCH: send `Sec-Fetch-Site: same-origin` (or the `XSRF-TOKEN` cookie back as `X-XSRF-TOKEN`), else `419`. `Accept: application/json` turns validation failures into `422`; success is `302`.
+- A `DATABASE_URL` in a local `app/.env` wins over `BURSTHUNTER_DATA_DIR` for the database: scripts that need their own data must set both.
+
 ## Progress transport
 (filled by T4.5: broadcasting or polling, and why)
 

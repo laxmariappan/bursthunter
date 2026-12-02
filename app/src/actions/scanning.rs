@@ -71,6 +71,38 @@ pub async fn start_regroup(library: &mut Library) -> laravel::Result<bool> {
     if !claim(library, LibraryStatus::Grouping).await? {
         return Ok(false);
     }
+    queue_regroup(library).await
+}
+
+/// Saves new grouping settings (PRD S3) and queues a regroup if there are photos to group. `false`, and nothing
+/// changes, while the library is queued or being worked on.
+pub async fn change_settings(
+    library: &mut Library,
+    burst_gap_secs: u32,
+    similar_threshold: u32,
+) -> laravel::Result<bool> {
+    let regroups = library.status.is_busy() || library.photos().exists().await?;
+    if regroups && !claim(library, LibraryStatus::Grouping).await? {
+        return Ok(false);
+    }
+    let saved = update!(library {
+        burst_gap_secs: burst_gap_secs,
+        similar_threshold: similar_threshold
+    })
+    .await;
+    if !regroups {
+        saved?;
+        return Ok(true);
+    }
+    if let Err(error) = saved {
+        give_up(library.id).await?;
+        return Err(error);
+    }
+    queue_regroup(library).await
+}
+
+/// For a library that has just been claimed.
+async fn queue_regroup(library: &mut Library) -> laravel::Result<bool> {
     let job = RegroupLibrary {
         library: library.clone(),
     };
@@ -307,6 +339,20 @@ async fn finish(library: &mut Library, scanned: &Scanned) -> laravel::Result<()>
     Ok(())
 }
 
+/// What to tell the user when the system refuses to let BurstHunter read a library (PRD P4).
+pub fn permission_denied_message(kind: LibraryKind) -> &'static str {
+    match kind {
+        LibraryKind::ApplePhotos => {
+            "BurstHunter may not read this Photos library. Give Full Disk Access to the terminal or app running \
+             BurstHunter in System Settings → Privacy & Security, then retry."
+        }
+        LibraryKind::Folder => {
+            "BurstHunter may not read this library. Allow access in System Settings → Privacy & Security, or change \
+             the folder's permissions, then retry."
+        }
+    }
+}
+
 struct Failure {
     kind: LibraryError,
     message: &'static str,
@@ -320,17 +366,10 @@ impl Failure {
         }
     }
 
-    fn permission_denied(kind: Option<LibraryKind>) -> Self {
-        let message = if kind == Some(LibraryKind::ApplePhotos) {
-            "BurstHunter may not read this Photos library. Give Full Disk Access to the terminal or app running \
-             BurstHunter in System Settings → Privacy & Security, then retry."
-        } else {
-            "BurstHunter may not read this library. Allow access in System Settings → Privacy & Security, or change \
-             the folder's permissions, then retry."
-        };
+    fn permission_denied(kind: LibraryKind) -> Self {
         Self {
             kind: LibraryError::PermissionDenied,
-            message,
+            message: permission_denied_message(kind),
         }
     }
 
@@ -356,7 +395,7 @@ impl From<CacheError> for Failure {
                 Self::unsupported("BurstHunter keeps its own data inside this folder. Add a more specific folder.")
             }
             CacheError::Io { source, .. } if source.kind() == ErrorKind::PermissionDenied => {
-                Self::permission_denied(None)
+                Self::permission_denied(LibraryKind::Folder)
             }
             CacheError::Io { source, .. } if source.kind() == ErrorKind::NotFound => Self::not_found(),
             CacheError::Io { .. } => {
@@ -370,9 +409,9 @@ impl From<CacheError> for Failure {
 impl From<SourceError> for Failure {
     fn from(error: SourceError) -> Self {
         match &error {
-            SourceError::Folder(ScanError::PermissionDenied(_)) => Self::permission_denied(Some(LibraryKind::Folder)),
+            SourceError::Folder(ScanError::PermissionDenied(_)) => Self::permission_denied(LibraryKind::Folder),
             SourceError::Photos(PhotosError::PermissionDenied { .. }) => {
-                Self::permission_denied(Some(LibraryKind::ApplePhotos))
+                Self::permission_denied(LibraryKind::ApplePhotos)
             }
             SourceError::Folder(ScanError::NotFound(_) | ScanError::NotADirectory(_))
             | SourceError::Photos(PhotosError::NotFound(_) | PhotosError::NoDatabase(_)) => Self::not_found(),
