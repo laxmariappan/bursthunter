@@ -1,47 +1,92 @@
 # Manual tests on a real Mac
 
-For what automated tests cannot check. Run from the repository root. Output may be shared only as shown here: schema and counts, never names, dates or UUIDs.
+For what automated tests cannot check. Everything about a real Photos library is **unverified** until these pass. Do the steps in order, from the repository root.
 
-## Photos schema (T2.1, unverified)
-1. In System Settings → Privacy & Security → Full Disk Access, allow your terminal, then restart it.
-2. Copy the database (never open the original):
+## Safety first
+- Start with a **small test library**: quit Photos, hold Option while opening it, choose Create New, name it `BurstHunter Test`, and import a few dozen unimportant photos, including a burst, a video, a hidden photo and a trashed one. Leave iCloud Photos off for it. Move to your main library only after steps 1-24 pass, and have a backup first.
+- Never open or edit files inside a `.photoslibrary`. These steps only copy or list them.
+- Album scripts act on **whichever library Photos has open**: check that before running one.
+- Share only schema, counts and error numbers: never names, dates, places or ids.
+
+Set these in the terminal (again after restarting it):
+```sh
+LIB="$HOME/Pictures/BurstHunter Test.photoslibrary"
+S=engine/src/photos_albums/scripts
+```
+
+## Full Disk Access and reading
+1. Without Full Disk Access for your terminal, run
+   `cargo run --manifest-path engine/Cargo.toml --example photos_counts -- "$LIB" .bursthunter-data/photos-cache`.
+   **Expected:** it says it is not allowed to read the library. (If it succeeds, note that no access was needed.)
+2. In System Settings → Privacy & Security → Full Disk Access, allow the terminal, restart it, repeat step 1.
+   **Expected:** the table is `ZASSET`, and counts are printed.
+3. Compare the counts with Photos.
+   **Expected:** `total` is the photos not in the trash, hidden ones included; `hidden` and `skipped_non_images` (videos) match; nothing in `refused_paths` or `unusable_rows`. Note any gap (burst stacks, shared albums, Shared with You).
+4. `ls .bursthunter-data/photos-cache`, then use Photos.
+   **Expected:** the folder is empty and the library works normally.
+5. Run step 1 again while Photos is importing.
+   **Expected:** it succeeds, or says the database kept changing.
+
+## Photos schema
+6. Copy the database:
    ```sh
    mkdir -p .bursthunter-data && D=$(mktemp -d "$PWD/.bursthunter-data/schema-probe.XXXXXX")
-   cp "$HOME/Pictures/Photos Library.photoslibrary/database/Photos.sqlite"* "$D"/
+   cp "$LIB/database/Photos.sqlite"* "$D"/ && ls "$D"
    ```
-3. `sqlite3 -readonly "$D/Photos.sqlite" '.schema ZASSET'`: the columns listed under "Photos schema" in `DECISIONS.md` exist.
-4. Counts only:
+   **Expected:** `Photos.sqlite` is there; with Photos open, `-wal` and `-shm` too (assumption: WAL mode).
+7. `sqlite3 -readonly "$D/Photos.sqlite" '.schema ZASSET'`
+   **Expected:** every column listed under "Photos schema" in `DECISIONS.md` exists, with number types for dates, sizes and flags and text types for UUID, directory and filename.
+8. Counts only:
    ```sh
    sqlite3 -readonly "$D/Photos.sqlite" 'SELECT ZKIND, ZTRASHEDSTATE, ZHIDDEN, COUNT(*) FROM ZASSET GROUP BY 1,2,3;
      SELECT COUNT(*) FROM ZASSET WHERE ZDIRECTORY LIKE "/%";
-     SELECT MIN(ZDATECREATED) > -1000000000, MAX(ZDATECREATED) < 1500000000 FROM ZASSET;'
+     SELECT COUNT(*) FROM ZASSET WHERE date(ZDATECREATED + 978307200, "unixepoch") NOT BETWEEN "1990-01-01" AND date("now", "+1 day");'
    ```
-   Kinds are 0 and 1, the flags 0 and 1, and the last line is `1|1`.
-5. Rendition suffixes (prints suffixes and how often, no names). Expect mostly `.jpeg` ones such as `_1_105_c.jpeg`:
+   **Expected:** kinds 0 (photo) and 1 (video), flags 0 and 1 matching what you hid and trashed; 0 referenced files; 0 implausible dates (assumption: dates count from 2001).
+9. Rendition suffixes, without names:
    ```sh
-   find "$HOME/Pictures/Photos Library.photoslibrary/resources/derivatives" -type f |
-     sed -E -n 's#.*/[0-9A-F-]{36}([_.][^/]*)$#\1#p' | sort | uniq -c
+   find "$LIB/resources/derivatives" -type f | sed -E -n 's#.*/[0-9A-F-]{36}([_.][^/]*)$#\1#p' | sort | uniq -c
    ```
-6. `rm -r "$D"`. Record the result and macOS version in `DECISIONS.md`.
+   **Expected:** mostly `.jpeg` suffixes such as `_1_105_c.jpeg`.
+10. `rm -r "$D"`
+    **Expected:** the copy is gone.
 
-## Reading a Photos library (T2.2, unverified)
-1. `cargo run --manifest-path engine/Cargo.toml --example photos_counts -- "$HOME/Pictures/Photos Library.photoslibrary" .bursthunter-data/photos-cache`
-2. `total` is close to the number of photos Photos shows, plus hidden ones; `skipped_non_images` close to the number of videos. Note any gap (shared albums, burst stacks, Shared with You).
-3. With "Optimize Mac Storage" on, `derivatives` is above 0. A large `not_downloaded` or any `refused_paths` (unless you use referenced files) needs a look.
-4. Run it again while Photos is open and importing: it succeeds, or says the database kept changing.
-5. `ls .bursthunter-data/photos-cache` is empty, and Photos still opens the library normally.
-6. Remove Full Disk Access, restart the terminal, run step 1: it says it is not allowed to read the library.
+## Automation prompt and albums
+11. Select one photo in Photos: `osascript -e 'tell application "Photos" to id of item 1 of (get selection)'`. Choose **Allow** at the prompt.
+    **Expected:** macOS asks to let the terminal control Photos; the id has the form `<UUID>/L0/001`.
+12. `osascript $S/create_album.applescript "BurstHunter – Review test"`, twice.
+    **Expected:** each prints an album id and name; both albums appear in Photos, the second ending in ` (2)`.
+13. `osascript $S/add_items.applescript '<first album id>' '<UUID from step 11, without /L0/001>' 00000000-0000-4000-8000-000000000000`
+    **Expected:** only the zero UUID is printed (unknown items give error -1728); the photo is in the album.
+14. By hand, make your own album with exactly the first album's name. Then `osascript $S/delete_album.applescript '<first album id>'`.
+    **Expected:** `deleted`, with no confirmation dialog; your album and the photo are still there.
+15. Run the same command again.
+    **Expected:** `gone`.
+16. Rename the second album to `Mine` and delete it by its id.
+    **Expected:** `renamed`; it stays.
+17. Give it its old name back, move it into a folder, delete it by its id.
+    **Expected:** `deleted`, not `gone`.
+18. Create one more album as in step 12, open another library in Photos, and delete by that id. Then reopen the test library and delete it again.
+    **Expected:** `gone`, then `deleted`.
+19. In System Settings → Privacy & Security → Automation, switch Photos off for the terminal, repeat step 12 once, then switch it back on.
+    **Expected:** an error ending in `(-1743)`; no album.
 
-## Photos albums (T2.3, unverified)
-These change albums in the library Photos has open; no photo is moved or deleted. Use two or three unimportant photos, or a test library. Do not share the ids printed.
+## Local only (the app, now)
+20. Start the release app (`cd app && cargo run --release`; setup in the README or `DECISIONS.md`), and in another terminal run `lsof -nP -iTCP -sTCP:LISTEN`. Stop the app after step 24, or now if M5 is not built.
+    **Expected:** every BurstHunter line is on `127.0.0.1`, none on `*` or `0.0.0.0`. With `laravel dev`, only `127.0.0.1:8000` and `127.0.0.1:5173`.
 
-```sh
-S=engine/src/photos_albums/scripts
-```
-1. Select one photo in Photos, then `osascript -e 'tell application "Photos" to id of item 1 of (get selection)'`. macOS asks to let the terminal control Photos: allow. The id has the form `<UUID>/L0/001`.
-2. `osascript $S/create_album.applescript "BurstHunter – Review test"` prints an album id and the name. Run it again: the second name ends in ` (2)`. Keep both ids.
-3. `osascript $S/add_items.applescript '<first album id>' '<UUID of step 1, without /L0/001>' 00000000-0000-4000-8000-000000000000` prints only the zero UUID, and the photo is in the album. (A failure with another error number means unknown items are not reported as -1728.)
-4. By hand, make your own album with exactly the first album's name. `osascript $S/delete_album.applescript '<first album id>'` prints `deleted` without asking anything; your album and the photo are still there. Run it again: `gone`.
-5. Rename the second album to `Mine`, then delete it with its id: `renamed`, and it stays. Name it back, move it into a folder, delete again: `deleted` (not `gone`).
-6. In System Settings → Privacy & Security → Automation, switch Photos off for the terminal, then repeat step 2: the error ends in `(-1743)`. Switch it back on.
-7. Once the app can apply: apply more than 200 rejects, check the count in the album, then undo: both albums are gone, the photo count of the library is unchanged.
+## The app with Photos (after M5)
+21. Without Full Disk Access for the app that runs BurstHunter: on Home (`/`), choose **Apple Photos**, enter the test library (the default is `~/Pictures/Photos Library.photoslibrary`) and add and scan it. Then grant access, restart, press **Retry**.
+    **Expected:** first a screen asking for Full Disk Access in System Settings → Privacy & Security; after Retry the scan runs, shows progress and any "not downloaded" number, and `/libraries/{id}/review` shows the burst. Hidden and trashed photos and videos do not appear.
+22. Reset the Automation permission (switch Photos off as in step 19), press **Apply**.
+    **Expected:** a clear message about Automation, and nothing changed. After switching it on, Apply works.
+23. Apply with more than 200 rejects.
+    **Expected:** albums `BurstHunter – Review <date>` (all rejects) and `BurstHunter – Best <date>` (keepers) appear with the right counts; no photo is moved or deleted.
+24. Press **Undo**.
+    **Expected:** both albums are gone; your own albums and the library's photo count are unchanged.
+
+## Main library, optional
+25. With a backup, repeat steps 1-4 and 21 (then 23-24) on your main library.
+    **Expected:** as above. With "Optimize Mac Storage" on, `derivatives` is above 0. Re-scanning after editing one photo re-analyses it.
+
+Record results, the macOS version and any difference in `DECISIONS.md`, and update `BLOCKERS.md`.

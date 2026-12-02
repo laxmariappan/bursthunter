@@ -23,3 +23,4 @@ Append-only. Format: `YYYY-MM-DD HH:MM T#.# done|failed|blocked: one line`
 2026-12-02 16:30 T2.3 done: photos_albums: argv-only AppleScript, 200-item chunks, undo deletes only BurstHunter albums by id; fake runner tests
 2026-12-02 16:30 checkpoint: Mac battery 1%. Committed through T2.3. Next T2.4. Any uncommitted changes after a shutdown are a partial T2.4: review before committing.
 2026-12-02 16:33 T2.4 done: Source abstraction: folder and fake-Photos fixtures give the expected grouping
+2026-12-02 16:34 T2.5 done: MANUAL_TESTS.md: 25-step checklist for the real Mac
