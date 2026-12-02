@@ -2,9 +2,10 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
-use app::actions::scanning::{LibraryLock, start_scan};
+use app::actions::scanning::{self, LibraryLock, start_regroup, start_scan};
 use app::jobs::{ApplyBatch, ScanLibrary, UndoBatch};
 use app::models::{
     Batch, BatchError, BatchStatus, Decision, Group, Library, LibraryKind, LibraryStatus, Photo, Problem,
@@ -12,6 +13,7 @@ use app::models::{
 use bursthunter_engine::apply::{self, Reject};
 use bursthunter_engine::fixtures::{self, Expected};
 use bursthunter_engine::scan::REVIEW_DIR;
+use laravel::db;
 use laravel::model::{create, update};
 use laravel::queue;
 use laravel::testing::TestResponse;
@@ -21,6 +23,8 @@ use serde_json::Value;
 use tempfile::TempDir;
 
 const BUSY: &str = "This library is being worked on. Try again when it has finished.";
+const NOT_LOST: &str = "This batch cannot be forgotten, because BurstHunter cannot tell that there is nothing left to \
+                        undo. If the library is on an external drive, connect it. Then try Undo.";
 
 #[laravel::test]
 async fn apply_moves_the_rejects_and_undo_restores_every_byte(app: Application) -> laravel::Result<()> {
@@ -527,6 +531,204 @@ async fn a_reject_deleted_from_the_review_folder_loses_its_row(app: Application)
 }
 
 #[laravel::test]
+async fn a_batch_whose_folder_the_user_threw_away_can_be_forgotten(app: Application) -> laravel::Result<()> {
+    let (tmp, library, expected) = scanned().await?;
+    let root = PathBuf::from(&library.path);
+    post_apply(&app, &library).await.assert_redirect();
+    let batch = only_batch(&library).await?;
+    let folder = PathBuf::from(batch.manifest_path.clone().unwrap())
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    offered(&app, false).await;
+    refused(post_forget(&app, &batch).await, "forget", NOT_LOST);
+
+    // Thrown away, and a new file takes the place of a photo that was in it.
+    fs::rename(&folder, tmp.path().join("thrown-away"))?;
+    let rejects = expected_rejects(&expected);
+    let (replaced, gone) = (&rejects[0], &rejects[1]);
+    fs::copy(root.join(&expected.groups[0].best), root.join(replaced))?;
+    start_scan(&mut library.clone()).await?;
+    assert_eq!(moved(&library).await?, rejects, "nothing is forgotten unasked");
+    assert_eq!(only_batch(&library).await?.id, batch.id);
+    offered(&app, true).await;
+    let before = contents(&root)?;
+
+    post_forget(&app, &batch).await.assert_redirect_back_without_errors();
+
+    assert!(contents(&root)? == before, "forgetting touched a file");
+    assert_eq!(library.batches().count().await?, 0);
+    assert!(moved(&library).await?.is_empty());
+    // The scan that follows has looked at the new file and dropped the rows of the others.
+    let analysed = photo(replaced).await?;
+    assert_eq!(analysed.size_bytes, fs::metadata(root.join(replaced))?.len());
+    assert!(
+        !Photo::query()
+            .filter(Photo::rel_path.eq(gone.as_str()))
+            .exists()
+            .await?
+    );
+    assert_eq!(
+        library.photos().count().await?,
+        (expected.files.len() - rejects.len() + 1) as u64
+    );
+    assert_eq!(Library::find_or_fail(library.id).await?.status, LibraryStatus::Ready);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_batch_is_not_forgotten_unless_it_is_surely_gone(app: Application) -> laravel::Result<()> {
+    let (tmp, library, _) = scanned().await?;
+    let root = PathBuf::from(&library.path);
+    post_apply(&app, &library).await.assert_redirect();
+    let batch = only_batch(&library).await?;
+    let marked = moved(&library).await?;
+    let review = root.join(REVIEW_DIR);
+    let kept = async || {
+        offered(&app, false).await;
+        refused(post_forget(&app, &batch).await, "forget", NOT_LOST);
+    };
+
+    // The drive is unplugged, with or without an empty folder left at its place.
+    let aside = tmp.path().join("unplugged");
+    fs::rename(&root, &aside)?;
+    kept().await;
+    fs::create_dir(&root)?;
+    kept().await;
+    fs::write(root.join("stray.txt"), b"another disk")?;
+    kept().await;
+    fs::remove_dir_all(&root)?;
+    fs::rename(&aside, &root)?;
+
+    // The review folder cannot be read, or is a link to somewhere that is away.
+    fs::set_permissions(&review, fs::Permissions::from_mode(0o000))?;
+    kept().await;
+    fs::set_permissions(&review, fs::Permissions::from_mode(0o755))?;
+    fs::rename(&review, tmp.path().join("review"))?;
+    symlink(tmp.path().join("away"), &review)?;
+    kept().await;
+
+    assert_eq!(moved(&library).await?, marked);
+    assert_eq!(only_batch(&library).await?.id, batch.id);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn only_the_last_batch_of_a_library_at_rest_is_forgotten(app: Application) -> laravel::Result<()> {
+    let (tmp, library, expected) = scanned().await?;
+    let held: Vec<&String> = expected.groups[0]
+        .members
+        .iter()
+        .filter(|path| **path != expected.groups[0].best)
+        .collect();
+    for path in &held {
+        decide(path, Decision::Keep).await?;
+    }
+    post_apply(&app, &library).await.assert_redirect();
+    for path in &held {
+        decide(path, Decision::Reject).await?;
+    }
+    post_apply(&app, &library).await.assert_redirect();
+    let batches = Batch::query().order_by(Batch::id).get().await?;
+    fs::rename(
+        Path::new(&library.path).join(REVIEW_DIR),
+        tmp.path().join("thrown-away"),
+    )?;
+
+    refused(
+        post_forget(&app, &batches[0]).await,
+        "forget",
+        "Only the last batch of a library can be undone. Undo the newer one first.",
+    );
+    let lock = LibraryLock::try_acquire(library.id)?.unwrap();
+    refused(post_forget(&app, &batches[1]).await, "forget", BUSY);
+    drop(lock);
+    app.delete(format!("/batches/{}", batches[1].id))
+        .header("sec-fetch-site", "cross-site")
+        .await
+        .assert_status(419);
+    app.delete("/batches/999999").await.assert_not_found();
+
+    let queue = queue::fake();
+    post_undo(&app, &batches[1]).await.assert_redirect();
+    refused(post_forget(&app, &batches[1]).await, "forget", BUSY);
+    app.job(UndoBatch {
+        batch: batches[1].clone(),
+    })
+    .await
+    .assert_succeeded();
+    assert_eq!(Batch::query().count().await?, 2);
+
+    post_forget(&app, &batches[1])
+        .await
+        .assert_redirect_back_without_errors();
+    queue.assert_pushed_times::<ScanLibrary>(1);
+    assert_eq!(Batch::query().count().await?, 1);
+    assert_eq!(
+        moved(&library).await?.len(),
+        expected_rejects(&expected).len() - held.len()
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = app_with_a_queue)]
+async fn an_apply_or_undo_that_waits_in_the_queue_is_not_taken_for_lost(app: Application) -> laravel::Result<()> {
+    // Scanned by hand: nothing works the queue here.
+    let (_tmp, mut library, _) = unscanned().await?;
+    start_scan(&mut library).await?;
+    let lock = LibraryLock::try_acquire(library.id)?.unwrap();
+    scanning::scan(&mut library, lock).await?;
+    db::table("jobs").delete().await?;
+
+    post_apply(&app, &library).await.assert_redirect_back_without_errors();
+    app.travel(3.hours());
+
+    let status = format!("/libraries/{}/status", library.id);
+    app.get(&status)
+        .await
+        .assert_json_path("status", "applying")
+        .assert_json_path("stalled", false);
+    library.refresh().await?;
+    assert!(!start_scan(&mut library).await?, "the scan cancelled the apply");
+    assert!(!start_regroup(&mut library).await?);
+    let batch = only_batch(&library).await?;
+    refused(
+        post_undo(&app, &batch).await,
+        "undo",
+        "There is nothing to undo in this batch.",
+    );
+
+    // The same for an undo.
+    app.job(ApplyBatch { batch: batch.clone() }).await.assert_succeeded();
+    db::table("jobs").delete().await?;
+    post_undo(&app, &batch).await.assert_redirect_back_without_errors();
+    app.travel(3.hours());
+    app.get(&status)
+        .await
+        .assert_json_path("status", "undoing")
+        .assert_json_path("stalled", false);
+    library.refresh().await?;
+    assert!(!start_scan(&mut library).await?);
+    refused(post_undo(&app, &batch).await, "undo", BUSY);
+
+    // A job that is gone from the queue is lost.
+    db::table("jobs").delete().await?;
+    app.get(&status).await.assert_json_path("stalled", true);
+    assert!(start_scan(&mut library).await?);
+
+    Ok(())
+}
+
+fn app_with_a_queue() -> Application {
+    app::testing::configure()
+        .with_env("QUEUE_CONNECTION", "database")
+        .create()
+}
+
+#[laravel::test]
 async fn apply_and_undo_check_who_asks_and_what_for(app: Application) -> laravel::Result<()> {
     let queue = queue::fake();
     let library = Library::factory().create().await?;
@@ -575,6 +777,20 @@ async fn post_apply(app: &Application, library: &Library) -> TestResponse {
         .await
 }
 
+async fn post_forget(app: &Application, batch: &Batch) -> TestResponse {
+    app.delete(format!("/batches/{}", batch.id))
+        .header("accept", "application/json")
+        .from("/")
+        .await
+}
+
+async fn offered(app: &Application, expected: bool) {
+    app.get("/")
+        .await
+        .assert_inertia()
+        .equals("libraries.0.can_forget_batch", expected);
+}
+
 async fn post_undo(app: &Application, batch: &Batch) -> TestResponse {
     app.post(format!("/batches/{}/undo", batch.id))
         .header("accept", "application/json")
@@ -589,16 +805,21 @@ fn refused(response: TestResponse, key: &str, message: &str) {
 }
 
 async fn scanned() -> laravel::Result<(TempDir, Library, Expected)> {
+    let (tmp, mut library, expected) = unscanned().await?;
+    start_scan(&mut library).await?;
+    Ok((tmp, library, expected))
+}
+
+async fn unscanned() -> laravel::Result<(TempDir, Library, Expected)> {
     let tmp = tempfile::tempdir()?;
     let root = tmp.path().join("set");
     let expected = fixtures::generate(&root)?;
-    let mut library = create!(Library {
+    let library = create!(Library {
         kind: LibraryKind::Folder,
         path: fs::canonicalize(&root)?.to_string_lossy().into_owned(),
         name: "fixtures",
     })
     .await?;
-    start_scan(&mut library).await?;
     Ok((tmp, library, expected))
 }
 

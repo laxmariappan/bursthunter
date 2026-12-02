@@ -1,8 +1,8 @@
 use laravel::prelude::*;
 
 use crate::http::handlers::{
-    batch_undos, group_decisions, home, libraries, library_batches, library_reviews, library_scans, library_settings,
-    library_statuses, photo_decisions,
+    batch_undos, batches, group_decisions, home, libraries, library_batches, library_reviews, library_scans,
+    library_settings, library_statuses, photo_decisions,
 };
 
 pub fn routes(route: &mut Router) {
@@ -16,6 +16,7 @@ pub fn routes(route: &mut Router) {
     route.post("/groups/{group}/decision", group_decisions::store);
     route.post("/libraries/{library}/apply", library_batches::store);
     route.post("/batches/{batch}/undo", batch_undos::store);
+    route.delete("/batches/{batch}", batches::destroy);
 
     route.fallback(async || laravel::abort(404));
 }

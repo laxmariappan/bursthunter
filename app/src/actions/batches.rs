@@ -5,6 +5,7 @@
 //!   and takes no decision, scan or regroup.
 //! - A batch still `applying` while its lock is free was cut short: [`recover`] reads from the manifest what
 //!   moved. Nothing is moved again without the user asking.
+//! - A batch that can no longer be undone stays until the user has it [forgotten](forget).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -13,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use bursthunter_engine::apply::{self, ApplyError, ApplyReport, Reject, UndoError, UndoReport};
 use bursthunter_engine::photos_albums::{
-    self, AlbumKind, ApplyFailure, AssetId, CreatedAlbum, ScriptError, local_date,
+    self, AlbumKind, ApplyFailure, AssetId, CreatedAlbum, Pick as AlbumPick, ScriptError, local_date,
 };
 use bursthunter_engine::scan::FileEntry;
 use bursthunter_engine::serve::{self, LibraryLayout};
@@ -22,8 +23,8 @@ use laravel::model::{create, update};
 use laravel::{db, task};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::actions::grouping;
 use crate::actions::scanning::{self, LibraryLock};
+use crate::actions::{grouping, libraries};
 use crate::jobs::{ApplyBatch, UndoBatch};
 use crate::models::{Batch, BatchError, BatchStatus, Decision, Library, LibraryKind, LibraryStatus, Photo, Problem};
 use crate::services::photos_automation::{PhotosAutomation, Runner};
@@ -49,6 +50,11 @@ pub enum Refusal {
     NothingToUndo,
     #[error("Only the last batch of a library can be undone. Undo the newer one first.")]
     NotLast,
+    #[error(
+        "This batch cannot be forgotten, because BurstHunter cannot tell that there is nothing left to undo. If the \
+         library is on an external drive, connect it. Then try Undo."
+    )]
+    NotLost,
 }
 
 /// What apply takes: the unmoved photos of the groups that still offer a choice.
@@ -140,7 +146,7 @@ pub async fn start_undo(batch: &Batch) -> laravel::Result<Result<(), Refusal>> {
     if undoable(&library).await?.is_none_or(|last| last.id != batch.id) {
         return Ok(Err(Refusal::NotLast));
     }
-    if !claim(&mut library, LibraryStatus::Undoing, scanning::claimable()).await? {
+    if !claim(&mut library, LibraryStatus::Undoing, scanning::claimable().await?).await? {
         return Ok(Err(Refusal::Busy));
     }
     drop(lock);
@@ -150,6 +156,97 @@ pub async fn start_undo(batch: &Batch) -> laravel::Result<Result<(), Refusal>> {
         return Err(error);
     }
     Ok(Ok(()))
+}
+
+/// Forgets the batch that undo would take back, once what undo needs [is gone](is_lost). Only ever because the user
+/// asked. Rows change, never a file or an album: the batch goes, its photos are no longer marked, and a scan is
+/// queued to see what is there now.
+pub async fn forget(batch: &Batch) -> laravel::Result<Result<(), Refusal>> {
+    let mut library = Library::find_or_fail(batch.library_id).await?;
+    let Some(lock) = LibraryLock::try_acquire(library.id)? else {
+        return Ok(Err(Refusal::Busy));
+    };
+    library.refresh().await?;
+    if library.status.is_busy() {
+        return Ok(Err(Refusal::Busy));
+    }
+    let batch = Batch::find_or_fail(batch.id).await?;
+    if !batch.is_undoable() {
+        return Ok(Err(Refusal::NothingToUndo));
+    }
+    if undoable(&library).await?.is_none_or(|last| last.id != batch.id) {
+        return Ok(Err(Refusal::NotLast));
+    }
+    if !is_lost(&library, &batch).await? {
+        return Ok(Err(Refusal::NotLost));
+    }
+    db::transaction_with_attempts(SAVE_ATTEMPTS, async |_tx| {
+        let moved = batch.photos().get().await?;
+        unmark(&moved.iter().map(|photo| photo.id).collect::<Vec<_>>()).await?;
+        batch.clone().delete().await?;
+        Ok(())
+    })
+    .await?;
+    drop(lock);
+    scanning::start_scan(&mut library).await?;
+    Ok(Ok(()))
+}
+
+/// Whether the batch cannot be undone any more. Folders: the library is there, but the batch's manifest is not.
+/// Apple Photos: the library is there, but the last undo did not find the albums. `false` whenever that cannot be
+/// told, as with a drive that is not connected. Only looks.
+pub async fn is_lost(library: &Library, batch: &Batch) -> laravel::Result<bool> {
+    if !batch.is_undoable() {
+        return Ok(false);
+    }
+    let root = PathBuf::from(&library.path);
+    match library.kind {
+        LibraryKind::ApplePhotos => {
+            if batch.error_kind != Some(BatchError::AlbumsGone) {
+                return Ok(false);
+            }
+            Ok(
+                task::spawn_blocking(move || is_in_place(&root) && libraries::check_photos_library(&root).is_ok())
+                    .await?,
+            )
+        }
+        LibraryKind::Folder => {
+            let Some(manifest) = batch.manifest_path.clone() else {
+                return Ok(false);
+            };
+            let folder = root.clone();
+            let gone = task::spawn_blocking(move || {
+                is_in_place(&folder) && apply::manifest_gone(&folder, Path::new(&manifest)).unwrap_or(false)
+            });
+            if !gone.await? {
+                return Ok(false);
+            }
+            let known: Vec<String> = library
+                .photos()
+                .filter(Photo::moved_batch_id.is_null())
+                .pluck(Photo::rel_path)
+                .await?;
+            Ok(task::spawn_blocking(move || holds_the_library(&root, &known)).await?)
+        }
+    }
+}
+
+/// Blocks. Whether the library's path still leads where it did when it was added.
+fn is_in_place(root: &Path) -> bool {
+    fs::canonicalize(root).is_ok_and(|real| real == root)
+}
+
+/// Blocks. Whether the folder shows that it is the library, and not what is left at its path while the drive is
+/// away: one of the photos that were not moved is there. With no such photo on record, anything visible will do.
+fn holds_the_library(root: &Path, known: &[String]) -> bool {
+    if known.is_empty() {
+        return fs::read_dir(root).is_ok_and(|mut entries| {
+            entries.any(|entry| entry.is_ok_and(|entry| !entry.file_name().as_encoded_bytes().starts_with(b".")))
+        });
+    }
+    known
+        .iter()
+        .any(|path| serve::photo(LibraryLayout::Folder, root, Path::new(path)).is_ok())
 }
 
 /// The batch that undo would take back (PRD F10).
@@ -453,31 +550,37 @@ async fn fill_albums(
         skipped: selection.skipped,
         ..Applied::default()
     };
-    let mut rejects = Vec::new();
-    for photo in selection.rejects() {
-        match asset_id(photo) {
-            Some(id) => rejects.push((id, photo)),
-            None => {
-                applied.failed += 1;
-                let reason = "It has no Photos id.";
-                applied.problems.push(problem(Path::new(&photo.rel_path), reason));
+    let mut picks = Vec::new();
+    // The rejects of each pick, in its order.
+    let mut wanted = Vec::new();
+    for group in &selection.groups {
+        let mut pick = AlbumPick {
+            keepers: group.kept.iter().filter_map(asset_id).collect(),
+            rejects: Vec::new(),
+        };
+        let mut photos = Vec::new();
+        for photo in &group.rejects {
+            match asset_id(photo) {
+                Some(id) => {
+                    pick.rejects.push(id.clone());
+                    photos.push((id, photo));
+                }
+                None => {
+                    applied.failed += 1;
+                    let reason = "It has no Photos id.";
+                    applied.problems.push(problem(Path::new(&photo.rel_path), reason));
+                }
             }
         }
+        picks.push(pick);
+        wanted.push(photos);
     }
-    let keepers: Vec<AssetId> = selection
-        .groups
-        .iter()
-        .flat_map(|group| &group.kept)
-        .filter(|photo| photo.decision == Decision::Keep)
-        .filter_map(asset_id)
-        .collect();
     let date = local_date(laravel::now().timestamp().as_second())
         .ok_or_else(|| laravel::Error::msg("today's date is out of range"))?;
 
-    let wanted: Vec<AssetId> = rejects.iter().map(|(id, _)| id.clone()).collect();
     let (records, mut requests) = mpsc::channel::<(CreatedAlbum, oneshot::Sender<bool>)>(1);
     let work = task::spawn_blocking(move || {
-        let result = photos_albums::apply(&*runner, date, &wanted, &keepers, |album| ask(&records, album.clone()));
+        let result = photos_albums::apply(&*runner, date, &picks, |album| ask(&records, album.clone()));
         let (report, failure) = match result {
             Ok(report) => (report, None),
             Err(error) => (error.report, Some(error.failure)),
@@ -508,6 +611,19 @@ async fn fill_albums(
     })
     .await?;
 
+    let mut rejects = Vec::new();
+    for (index, photos) in wanted.into_iter().enumerate() {
+        if !report.left_alone.contains(&index) {
+            rejects.extend(photos);
+            continue;
+        }
+        applied.skipped += 1;
+        applied.failed += photos.len() as u64;
+        for (_, photo) in photos {
+            let reason = "Its group was left alone: Photos does not know any photo to keep in it.";
+            applied.problems.push(problem(Path::new(&photo.rel_path), reason));
+        }
+    }
     let mut unknown = HashSet::new();
     if let Some(review) = report
         .albums
@@ -528,21 +644,29 @@ async fn fill_albums(
         }
     }
     applied.failed += (rejects.len() - applied.moved.len()) as u64;
+    let left_alone = report.left_alone.len();
     let missing = report.albums.iter().any(|result| !result.not_found.is_empty());
     applied.trouble = if let Some(failure) = failure {
         Some(apply_failure(&failure))
     } else if report.nothing_found() {
-        let mut message = "Photos did not know any of these photos. It probably has another library open: open \
-                           this one in Photos, then apply again."
+        let mut message = "Photos did not know any of the photos to keep, so nothing was put up for review. It \
+                           probably has another library open: open this one in Photos, then apply again. If you \
+                           deleted them, scan again first."
             .to_owned();
         if left > 0 {
             message.push_str(" Undo removes the empty albums.");
         }
         Some((BatchError::NothingFound, message))
     } else if missing {
-        let message = "Photos did not know some of these photos: they were deleted since the scan, or another \
-                       library is open.";
-        Some((BatchError::PartlyFound, message.to_owned()))
+        let mut message = "Photos did not know some of these photos: they were deleted since the scan, or another \
+                           library is open."
+            .to_owned();
+        if left_alone > 0 {
+            message.push_str(&format!(
+                " Groups left alone, because it knows none of the photos to keep in them: {left_alone}."
+            ));
+        }
+        Some((BatchError::PartlyFound, message))
     } else if applied.failed > 0 {
         let message = format!("{} photos could not be added to the album.", applied.failed);
         Some((BatchError::FilesFailed, message))

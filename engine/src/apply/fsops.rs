@@ -150,7 +150,7 @@ impl Spot {
         Ok(same.then_some(found))
     }
 
-    fn exists(&self) -> Result<bool, Errno> {
+    pub(super) fn exists(&self) -> Result<bool, Errno> {
         match rustix::fs::statat(self.dir.fd(), &self.name, AtFlags::SYMLINK_NOFOLLOW) {
             Ok(_) => Ok(true),
             Err(Errno::NOENT) => Ok(false),

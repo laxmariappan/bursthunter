@@ -229,6 +229,18 @@ pub fn moved(library: &Path, manifest_path: &Path) -> Result<Vec<Moved>, UndoErr
         .collect())
 }
 
+/// Whether the manifest of a batch is gone for good: the library can be opened, `manifest_path` is where one of its
+/// manifests belongs, and one of the names on the way there does not exist. `false` if the manifest is there, even
+/// if it cannot be used. An error if it cannot be told: the library or a folder cannot be opened, or a link stands
+/// in the way. Changes nothing.
+pub fn manifest_gone(library: &Path, manifest_path: &Path) -> Result<bool, UndoError> {
+    let (real, root) = open_for_undo(library)?;
+    manifest::is_gone(&real, &root, manifest_path).map_err(|reason| UndoError::Manifest {
+        path: manifest_path.to_path_buf(),
+        reason,
+    })
+}
+
 /// Why a library may not be operated on, or could not be opened.
 enum Refusal {
     Forbidden(&'static str),

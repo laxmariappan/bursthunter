@@ -5,6 +5,7 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::path::Path;
 
+use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
 
 use super::fsops::{Dir, Spot};
@@ -111,9 +112,8 @@ impl Manifest {
     }
 }
 
-/// Reads and validates the manifest at `path`, which must be one of the library's batches, and opens that
-/// batch's folder. `real_root` and `root` are the library.
-pub(super) fn open(real_root: &Path, root: &Dir, path: &Path) -> Result<(Manifest, Dir), String> {
+/// The batch's name, if `path` is where the manifest of one of the library's batches belongs.
+fn batch_name<'a>(real_root: &Path, path: &'a Path) -> Result<&'a str, String> {
     let misplaced = || format!("it is not {REVIEW_DIR}/<batch>/{MANIFEST_FILE} of this library");
     let batch_dir = path.parent().ok_or_else(misplaced)?;
     let review_dir = batch_dir.parent().ok_or_else(misplaced)?;
@@ -127,7 +127,28 @@ pub(super) fn open(real_root: &Path, root: &Dir, path: &Path) -> Result<(Manifes
     if !placed {
         return Err(misplaced());
     }
+    Ok(batch_name)
+}
 
+/// Whether a name on the way to the manifest at `path` does not exist. Links are not followed: one in the way is
+/// an error, as is anything else that keeps us from looking.
+pub(super) fn is_gone(real_root: &Path, root: &Dir, path: &Path) -> Result<bool, String> {
+    let batch_name = batch_name(real_root, path)?;
+    let found = root
+        .child(REVIEW_DIR.as_ref())
+        .and_then(|review| review.child(batch_name.as_ref()))
+        .and_then(|batch| Spot::new(batch, MANIFEST_FILE.as_ref()).exists());
+    match found {
+        Ok(found) => Ok(!found),
+        Err(Errno::NOENT) => Ok(true),
+        Err(errno) => Err(format!("cannot look for it: {errno}")),
+    }
+}
+
+/// Reads and validates the manifest at `path`, which must be one of the library's batches, and opens that
+/// batch's folder. `real_root` and `root` are the library.
+pub(super) fn open(real_root: &Path, root: &Dir, path: &Path) -> Result<(Manifest, Dir), String> {
+    let batch_name = batch_name(real_root, path)?;
     // From the library down, without following symlinks, whatever `path` went through.
     let batch = root
         .child(REVIEW_DIR.as_ref())

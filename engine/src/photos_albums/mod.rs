@@ -14,6 +14,7 @@
 
 mod runner;
 
+use std::collections::HashSet;
 use std::fmt;
 use std::io::{self, ErrorKind};
 use std::str::FromStr;
@@ -221,10 +222,19 @@ impl AlbumResult {
     }
 }
 
+/// A group of similar photos as [`apply`] takes it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Pick {
+    pub keepers: Vec<AssetId>,
+    pub rejects: Vec<AssetId>,
+}
+
 /// The albums that exist now, whether or not [`apply`] got to the end.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ApplyReport {
     pub albums: Vec<AlbumResult>,
+    /// Indices of the picks whose rejects were not asked for, because Photos knew none of their keepers.
+    pub left_alone: Vec<usize>,
 }
 
 impl ApplyReport {
@@ -261,25 +271,44 @@ pub struct ApplyError {
     pub report: ApplyReport,
 }
 
-/// Creates a review album with `rejects` and a best album with `keepers`; no album for an empty list.
+/// Creates a best album with the keepers of `picks`, then a review album with their rejects; no album for an empty
+/// list.
+///
+/// The keepers go first: the rejects of a pick are only added if Photos knows at least one of its keepers, so that
+/// the review album, which the user is meant to empty, never gets a whole group. The other picks are listed in
+/// [`ApplyReport::left_alone`]. If adding the keepers fails, no review album is made.
 ///
 /// `record` is given each album as soon as it exists and **before** anything is added to it, so that [`undo`]
 /// stays possible if the process dies. If it fails, apply stops. Blocks, possibly for minutes.
 pub fn apply(
     runner: &dyn ScriptRunner,
     date: Date,
-    rejects: &[AssetId],
-    keepers: &[AssetId],
+    picks: &[Pick],
     mut record: impl FnMut(&CreatedAlbum) -> io::Result<()>,
 ) -> Result<ApplyReport, ApplyError> {
     let mut report = ApplyReport::default();
-    for (kind, assets) in [(AlbumKind::Review, rejects), (AlbumKind::Best, keepers)] {
-        if assets.is_empty() {
-            continue;
+    let keepers: Vec<AssetId> = picks.iter().flat_map(|pick| pick.keepers.iter().cloned()).collect();
+    if !keepers.is_empty()
+        && let Err(failure) = fill(runner, AlbumKind::Best, date, &keepers, &mut record, &mut report)
+    {
+        return Err(ApplyError { failure, report });
+    }
+
+    let unknown: HashSet<&AssetId> = report.albums.iter().flat_map(|result| &result.not_found).collect();
+    let mut rejects = Vec::new();
+    let mut left_alone = Vec::new();
+    for (index, pick) in picks.iter().enumerate().filter(|(_, pick)| !pick.rejects.is_empty()) {
+        if pick.keepers.iter().any(|keeper| !unknown.contains(keeper)) {
+            rejects.extend_from_slice(&pick.rejects);
+        } else {
+            left_alone.push(index);
         }
-        if let Err(failure) = fill(runner, kind, date, assets, &mut record, &mut report) {
-            return Err(ApplyError { failure, report });
-        }
+    }
+    report.left_alone = left_alone;
+    if !rejects.is_empty()
+        && let Err(failure) = fill(runner, AlbumKind::Review, date, &rejects, &mut record, &mut report)
+    {
+        return Err(ApplyError { failure, report });
     }
     Ok(report)
 }

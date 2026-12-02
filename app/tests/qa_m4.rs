@@ -1,5 +1,4 @@
-//! QA probes for milestones M3 and M4, on generated fixtures in temporary folders. Each fails today, so they are
-//! ignored: `cargo test --test qa_m4 -- --ignored`.
+//! QA probes for milestones M3 and M4, on generated fixtures in temporary folders.
 
 use std::fs;
 use std::path::Path;
@@ -14,7 +13,6 @@ use serde_json::json;
 use tempfile::TempDir;
 
 #[laravel::test]
-#[ignore = "QA M3-M4 fix 1"]
 async fn an_older_batch_can_be_undone_after_the_newest_review_folder_is_thrown_away(
     app: Application,
 ) -> laravel::Result<()> {
@@ -37,6 +35,8 @@ async fn an_older_batch_can_be_undone_after_the_newest_review_folder_is_thrown_a
     fs::rename(Path::new(&manifest).parent().unwrap(), tmp.path().join("thrown-away"))?;
 
     undo(&app, &batches[1]).await;
+    // Only the user can give the lost batch up.
+    forget(&app, &batches[1]).await;
     undo(&app, &batches[0]).await;
 
     assert_eq!(Batch::find_or_fail(batches[0].id).await?.status, BatchStatus::Undone);
@@ -44,7 +44,6 @@ async fn an_older_batch_can_be_undone_after_the_newest_review_folder_is_thrown_a
 }
 
 #[laravel::test]
-#[ignore = "QA M3-M4 fix 2"]
 async fn a_review_folder_is_not_added_as_a_library(app: Application) -> laravel::Result<()> {
     let tmp = tempfile::tempdir()?;
     let folder = tmp.path().join(REVIEW_DIR).join("20260101-000000");
@@ -68,6 +67,13 @@ async fn apply(app: &Application, library: &Library) {
 
 async fn undo(app: &Application, batch: &Batch) {
     app.post(format!("/batches/{}/undo", batch.id))
+        .header("sec-fetch-site", "same-origin")
+        .await
+        .assert_redirect();
+}
+
+async fn forget(app: &Application, batch: &Batch) {
+    app.delete(format!("/batches/{}", batch.id))
         .header("sec-fetch-site", "same-origin")
         .await
         .assert_redirect();

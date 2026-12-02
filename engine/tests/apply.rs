@@ -459,6 +459,47 @@ fn undo_refuses_and_lists_every_conflict_before_moving_anything() {
 
 #[cfg(unix)]
 #[test]
+fn a_manifest_is_only_gone_when_that_can_be_told() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let lib = library();
+    let manifest = applied(&lib);
+    let batch = manifest.parent().unwrap();
+    let review = batch.parent().unwrap();
+    let gone = || apply::manifest_gone(&lib.root, &manifest);
+    assert!(!gone().unwrap());
+    fs::write(&manifest, b"broken").unwrap();
+    assert!(!gone().unwrap(), "unusable is not gone");
+
+    // Cannot be told: no permission, a link in the way, or no library.
+    fs::set_permissions(review, fs::Permissions::from_mode(0o000)).unwrap();
+    let denied = gone();
+    fs::set_permissions(review, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(denied.is_err());
+    let aside = lib.tmp.path().join("aside");
+    fs::rename(review, &aside).unwrap();
+    symlink(lib.tmp.path().join("unplugged"), review).unwrap();
+    assert!(gone().is_err());
+    fs::remove_file(review).unwrap();
+    let away = lib.tmp.path().join("away");
+    fs::rename(&lib.root, &away).unwrap();
+    assert!(gone().is_err());
+    fs::rename(&away, &lib.root).unwrap();
+
+    // Gone: the review folder, the batch folder, or the manifest alone.
+    assert!(gone().unwrap());
+    fs::rename(&aside, review).unwrap();
+    fs::remove_file(&manifest).unwrap();
+    assert!(gone().unwrap());
+    fs::remove_dir_all(batch).unwrap();
+    assert!(gone().unwrap());
+
+    let elsewhere = lib.tmp.path().join("manifest.json");
+    assert!(apply::manifest_gone(&lib.root, &elsewhere).is_err());
+}
+
+#[cfg(unix)]
+#[test]
 fn undo_does_not_follow_symlinks() {
     use std::os::unix::fs::symlink;
     let lib = library();

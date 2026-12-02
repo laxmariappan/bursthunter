@@ -3,7 +3,7 @@ import GroupingSettings from '@/components/GroupingSettings';
 import { alert, panel, primaryButton, secondaryButton } from '@/components/styles';
 import { isBusy, useLibraryProgress } from '@/components/useLibraryProgress';
 import { formatBytes, formatCount, plural } from '@/lib/format';
-import type { Library, LibraryError, LibraryProgress, LibraryStats } from '@/types';
+import type { Library, LibraryError, LibraryKind, LibraryProgress, LibraryStats } from '@/types';
 
 const errorTitles: Record<LibraryError, string> = {
     permission_denied: 'Permission needed',
@@ -67,6 +67,10 @@ export default function LibraryCard({ library }: { library: Library }) {
 
             {!busy && <Notes progress={progress} />}
 
+            {!busy && library.can_forget_batch && library.undo_batch && (
+                <ForgetBatch id={library.undo_batch.id} kind={library.kind} />
+            )}
+
             {(!busy || progress.stalled) && (
                 <div className="flex flex-wrap items-center gap-2">
                     {progress.status === 'ready' && stats.groups > 0 && (
@@ -98,6 +102,44 @@ function ScanButton({ id, progress }: { id: number; progress: LibraryProgress })
                 >
                     {processing ? 'Starting…' : label}
                 </button>
+            )}
+        </Form>
+    );
+}
+
+const lostBatch: Record<LibraryKind, { notice: string; confirm: string }> = {
+    folder: {
+        notice: 'The review folder of the last apply is gone, so that apply cannot be undone.',
+        confirm:
+            'Forget this batch?\n\nIt can then never be undone from BurstHunter, and the library is scanned again. No file is changed or deleted.\n\nIf you only moved the review folder, cancel and put it back.',
+    },
+    apple_photos: {
+        notice: 'The last undo did not find its albums in Photos.',
+        confirm:
+            'Forget this batch?\n\nOnly do this if you deleted the albums yourself. If Photos had another library open, cancel, open this one and undo again.\n\nNo photo or album is changed, and the library is scanned again.',
+    },
+};
+
+/** For a batch that can no longer be undone: until it goes, earlier ones cannot be undone either. */
+function ForgetBatch({ id, kind }: { id: number; kind: LibraryKind }) {
+    const { notice, confirm } = lostBatch[kind];
+
+    return (
+        <Form
+            action={`/batches/${id}`}
+            method="delete"
+            options={{ preserveScroll: true }}
+            onBefore={() => window.confirm(confirm)}
+            className={`${alert} flex flex-col items-start gap-2`}
+        >
+            {({ processing, errors }) => (
+                <>
+                    <p>{notice}</p>
+                    <button type="submit" disabled={processing} className={secondaryButton}>
+                        {processing ? 'Forgetting…' : 'Forget this batch'}
+                    </button>
+                    {errors.forget && <p role="alert">{errors.forget}</p>}
+                </>
             )}
         </Form>
     );

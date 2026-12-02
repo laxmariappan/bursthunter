@@ -25,7 +25,7 @@ enum Adding {
     #[default]
     Works,
     NothingFound,
-    FirstNotFound,
+    FirstRejectNotFound,
     /// The process dies.
     Crashes,
 }
@@ -34,6 +34,8 @@ enum Adding {
 struct State {
     refused: bool,
     adding: Adding,
+    /// Asset ids that Photos does not know, whatever `adding` says.
+    unknown: BTreeSet<String>,
     /// What deleting an album answers; `deleted` if empty.
     delete_reply: &'static str,
     albums: Vec<(String, String)>,
@@ -86,15 +88,21 @@ impl ScriptRunner for FakePhotos {
             format!("{id}\n{}", args[0])
         } else {
             let (album, assets) = (args[0].clone(), &args[1..]);
+            let review = state
+                .albums
+                .iter()
+                .any(|(id, name)| *id == album && name.contains("Review"));
             match state.adding {
-                Adding::Works => {
-                    state.added.entry(album).or_default().extend_from_slice(assets);
-                    String::new()
-                }
                 Adding::NothingFound => assets.join("\n"),
-                Adding::FirstNotFound => {
+                Adding::FirstRejectNotFound if review => {
                     state.added.entry(album).or_default().extend_from_slice(&assets[1..]);
                     assets[0].clone()
+                }
+                Adding::Works | Adding::FirstRejectNotFound => {
+                    let (gone, known): (Vec<String>, Vec<String>) =
+                        assets.iter().cloned().partition(|asset| state.unknown.contains(asset));
+                    state.added.entry(album).or_default().extend(known);
+                    gone.join("\n")
                 }
                 Adding::Crashes => {
                     drop(state);
@@ -137,8 +145,8 @@ async fn apply_fills_two_albums_and_undo_removes_them(app: Application) -> larav
     assert_eq!((batch.files_moved, batch.bytes_moved), (rejects.len() as u64, size));
     assert_eq!(batch.manifest_path, None);
     assert_eq!(batch.albums.0.len(), 2);
-    assert!(batch.albums.0[0].name.starts_with("BurstHunter \u{2013} Review "));
-    assert!(batch.albums.0[1].name.starts_with("BurstHunter \u{2013} Best "));
+    assert!(batch.albums.0[0].name.starts_with("BurstHunter \u{2013} Best "));
+    assert!(batch.albums.0[1].name.starts_with("BurstHunter \u{2013} Review "));
     assert_eq!(photos.added_to("Review"), rejects);
     assert_eq!(photos.added_to("Best"), keepers);
     assert_eq!(marked(&library).await?, rejects);
@@ -201,7 +209,9 @@ async fn another_open_library_leaves_no_albums_and_marks_nothing(app: Applicatio
     assert_eq!(batch.status, BatchStatus::Partial);
     assert_eq!(batch.error_kind, Some(BatchError::NothingFound));
     assert!(batch.albums.0.is_empty());
-    assert_eq!(photos.state().deleted.len(), 2);
+    // No review album is made while no keeper is known.
+    assert_eq!(photos.state().albums.len(), 1);
+    assert_eq!(photos.state().deleted.len(), 1);
     assert!(marked(&library).await?.is_empty());
     assert_eq!(batch.files_moved, 0);
     assert_eq!(
@@ -213,7 +223,7 @@ async fn another_open_library_leaves_no_albums_and_marks_nothing(app: Applicatio
     photos.state().delete_reply = "gone";
     post_apply(&app, &library).await.assert_redirect_back_without_errors();
     let batch = Batch::query().order_by(Batch::id.desc()).first_or_fail().await?;
-    assert_eq!(batch.albums.0.len(), 2);
+    assert_eq!(batch.albums.0.len(), 1);
     assert!(batch.is_undoable());
 
     Ok(())
@@ -222,7 +232,7 @@ async fn another_open_library_leaves_no_albums_and_marks_nothing(app: Applicatio
 #[laravel::test]
 async fn photos_that_photos_does_not_know_are_not_marked(app: Application) -> laravel::Result<()> {
     let photos = with_fake(&app);
-    photos.state().adding = Adding::FirstNotFound;
+    photos.state().adding = Adding::FirstRejectNotFound;
     let (_tmp, library) = scanned().await?;
     let rejects = uuids(&library, Decision::Reject).await?;
 
@@ -238,6 +248,88 @@ async fn photos_that_photos_does_not_know_are_not_marked(app: Application) -> la
     assert!(batch.is_undoable());
 
     Ok(())
+}
+
+#[laravel::test]
+async fn a_group_whose_keepers_photos_does_not_know_is_not_put_up_for_review(app: Application) -> laravel::Result<()> {
+    let photos = with_fake(&app);
+    let (_tmp, library) = scanned().await?;
+    let rejects = uuids(&library, Decision::Reject).await?;
+    let keeper = decided(&library, Decision::Keep).await?.remove(0);
+    let group = library
+        .photos()
+        .filter(Photo::group_id.eq(keeper.group_id.unwrap()) & Photo::decision.eq(Decision::Reject))
+        .get()
+        .await?;
+    let spared: BTreeSet<String> = group.into_iter().filter_map(|photo| photo.asset_uuid).collect();
+    photos.state().unknown.insert(keeper.asset_uuid.clone().unwrap());
+
+    post_apply(&app, &library).await.assert_redirect_back_without_errors();
+
+    let expected: BTreeSet<String> = rejects.difference(&spared).cloned().collect();
+    assert_eq!(photos.added_to("Review"), expected);
+    assert_eq!(marked(&library).await?, expected);
+    let batch = only_batch(&library).await?;
+    assert_eq!(batch.status, BatchStatus::Partial);
+    assert_eq!(batch.error_kind, Some(BatchError::PartlyFound));
+    assert_eq!(batch.groups_skipped, 1);
+    assert_eq!(batch.files_failed as usize, spared.len());
+    assert_eq!(batch.problems.0.len(), spared.len());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_batch_whose_albums_the_user_deleted_can_be_forgotten(app: Application) -> laravel::Result<()> {
+    let photos = with_fake(&app);
+    let (tmp, library) = scanned().await?;
+    let before = contents(Path::new(&library.path))?;
+    post_apply(&app, &library).await.assert_redirect();
+    let batch = only_batch(&library).await?;
+
+    // Until an undo has looked for them, nothing says that the albums are gone.
+    offered(&app, false).await;
+    refused_to_forget(&app, &batch).await;
+
+    photos.state().delete_reply = "gone";
+    post_undo(&app, &batch).await.assert_redirect_back_without_errors();
+    offered(&app, true).await;
+
+    // Not while the library cannot be reached.
+    let aside = tmp.path().join("unplugged");
+    fs::rename(&library.path, &aside)?;
+    offered(&app, false).await;
+    refused_to_forget(&app, &batch).await;
+    fs::rename(&aside, &library.path)?;
+
+    let scripts = photos.state().scripts;
+    app.delete(format!("/batches/{}", batch.id))
+        .from("/")
+        .await
+        .assert_redirect_back_without_errors();
+
+    assert_eq!(photos.state().scripts, scripts, "forgetting talked to Photos");
+    assert_eq!(library.batches().count().await?, 0);
+    assert!(marked(&library).await?.is_empty());
+    assert_eq!(Library::find_or_fail(library.id).await?.status, LibraryStatus::Ready);
+    assert!(contents(Path::new(&library.path))? == before);
+
+    Ok(())
+}
+
+async fn offered(app: &Application, expected: bool) {
+    app.get("/")
+        .await
+        .assert_inertia()
+        .equals("libraries.0.can_forget_batch", expected);
+}
+
+async fn refused_to_forget(app: &Application, batch: &Batch) {
+    app.delete(format!("/batches/{}", batch.id))
+        .header("accept", "application/json")
+        .await
+        .assert_unprocessable()
+        .assert_invalid(&["forget"]);
 }
 
 #[laravel::test]

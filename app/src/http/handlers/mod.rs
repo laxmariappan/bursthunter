@@ -1,4 +1,5 @@
 pub mod batch_undos;
+pub mod batches;
 pub mod group_decisions;
 pub mod home;
 pub mod libraries;

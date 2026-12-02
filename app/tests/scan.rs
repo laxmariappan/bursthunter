@@ -359,11 +359,11 @@ async fn a_scan_whose_job_was_lost_can_be_started_again(app: Application) -> lar
     let (_tmp, mut library, _) = fixture_folder().await?;
     let queue = queue::fake();
     start_scan(&mut library).await?;
-    assert!(!scanning::is_stalled(&library)?);
+    assert!(!scanning::is_stalled(&library).await?);
 
     app.travel(11.minutes());
 
-    assert!(scanning::is_stalled(&library)?);
+    assert!(scanning::is_stalled(&library).await?);
     assert!(start_scan(&mut library).await?);
     queue.assert_pushed_times::<ScanLibrary>(2);
 

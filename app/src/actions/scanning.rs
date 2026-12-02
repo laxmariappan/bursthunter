@@ -46,9 +46,28 @@ impl LibraryLock {
 }
 
 /// Whether the library says it is busy but its work seems lost, so that it may be started again.
-pub fn is_stalled(library: &Library) -> laravel::Result<bool> {
+pub async fn is_stalled(library: &Library) -> laravel::Result<bool> {
     let cutoff = laravel::now().minus(STALLED_AFTER_MINUTES.minutes()).timestamp();
-    Ok(library.status.is_busy() && library.updated_at < cutoff && LibraryLock::try_acquire(library.id)?.is_some())
+    if !library.status.is_busy() || library.updated_at >= cutoff {
+        return Ok(false);
+    }
+    if library.status.changes_files() && queue_holds_jobs().await? {
+        return Ok(false);
+    }
+    Ok(LibraryLock::try_acquire(library.id)?.is_some())
+}
+
+/// Whether any job is waiting or running. An apply or undo can wait for hours behind the scan of another library
+/// without a sign of life: as long as the queue holds jobs, one of them may be it.
+async fn queue_holds_jobs() -> laravel::Result<bool> {
+    let manager = laravel::queue::manager();
+    let name = manager.default_connection();
+    let config = laravel::config();
+    let Some(connection) = config.queue.connections.get(name) else {
+        return Ok(false);
+    };
+    let sizes = manager.sizes(name, connection.queue()).await?;
+    Ok(sizes.is_some_and(|sizes| sizes.total() > 0))
 }
 
 /// Queues a scan, unless the library is already queued or being worked on. Returns whether it did.
@@ -120,7 +139,7 @@ async fn claim(library: &mut Library, status: LibraryStatus) -> laravel::Result<
     if LibraryLock::try_acquire(library.id)?.is_none() {
         return Ok(false);
     }
-    let claimed = update!(Library::query().filter(Library::id.eq(library.id) & claimable()) {
+    let claimed = update!(Library::query().filter(Library::id.eq(library.id) & claimable().await?) {
         status: status,
         error: None::<String>,
         error_kind: None::<LibraryError>,
@@ -132,10 +151,14 @@ async fn claim(library: &mut Library, status: LibraryStatus) -> laravel::Result<
     Ok(claimed == 1)
 }
 
-/// Not busy, or busy for so long without a sign of life that the work seems lost.
-pub(crate) fn claimable() -> Condition {
+/// Not busy, or busy for so long without a sign of life that the work seems lost. See [`is_stalled`].
+pub(crate) async fn claimable() -> laravel::Result<Condition> {
     let cutoff = laravel::now().minus(STALLED_AFTER_MINUTES.minutes()).timestamp();
-    Library::status.is_not_in(LibraryStatus::BUSY) | Library::updated_at.lt(cutoff)
+    let mut lost = Library::updated_at.lt(cutoff);
+    if queue_holds_jobs().await? {
+        lost &= Library::status.is_not_in([LibraryStatus::Applying, LibraryStatus::Undoing]);
+    }
+    Ok(Library::status.is_not_in(LibraryStatus::BUSY) | lost)
 }
 
 /// Records that the work ended without a result, unless someone else is working on the library by now.

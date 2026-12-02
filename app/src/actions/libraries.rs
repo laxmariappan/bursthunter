@@ -6,7 +6,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use bursthunter_engine::photos_source::DATABASE;
-use bursthunter_engine::scan::leads_into_photos_library;
+use bursthunter_engine::scan::{REVIEW_DIR, leads_into_photos_library};
 use laravel::model::create;
 use laravel::task;
 
@@ -36,6 +36,8 @@ pub enum Refusal {
     HoldsData,
     #[error("This folder is inside BurstHunter's own data. Choose a folder of your photos.")]
     InsideData,
+    #[error("This is a folder of photos BurstHunter set aside for review. Add the folder of your photos instead.")]
+    ReviewFolder,
     #[error("This library has been added already.")]
     AlreadyAdded,
     #[error("This path cannot be read. The BurstHunter log has the details.")]
@@ -82,6 +84,10 @@ fn check(kind: LibraryKind, input: &Path, data: &Path, existing: &[String]) -> R
         return Err(Refusal::InsideData);
     }
 
+    if path.iter().any(|part| part.eq_ignore_ascii_case(REVIEW_DIR)) {
+        return Err(Refusal::ReviewFolder);
+    }
+
     match kind {
         LibraryKind::Folder => {
             if leads_into_photos_library(&path).map_err(failed)? {
@@ -112,7 +118,8 @@ fn check(kind: LibraryKind, input: &Path, data: &Path, existing: &[String]) -> R
     Ok((text, name))
 }
 
-fn check_photos_library(path: &Path) -> Result<(), Refusal> {
+/// Blocks. Whether `path` is a Photos library whose database can be opened.
+pub(crate) fn check_photos_library(path: &Path) -> Result<(), Refusal> {
     let named = path
         .extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case("photoslibrary"));

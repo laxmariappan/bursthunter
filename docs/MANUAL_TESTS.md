@@ -87,8 +87,12 @@ S=engine/src/photos_albums/scripts
     **Expected:** a clear message about Automation, and nothing changed. After switching it on, Apply works.
 24. Apply with more than 200 rejects.
     **Expected:** albums `BurstHunter – Review <date>` (all rejects) and `BurstHunter – Best <date>` (keepers) appear with the right counts; no photo is moved or deleted.
+    Then delete the keeper of one burst in Photos (it goes to Recently Deleted) and apply to a fresh scan state without re-scanning.
+    **Expected:** none of that burst is in the new review album, and the app says a group was left alone. (Assumption: `media item id` does not find a trashed photo.)
 25. Press **Undo**.
     **Expected:** both albums are gone; your own albums and the library's photo count are unchanged.
+    Apply once more, delete both albums by hand in Photos, then Undo.
+    **Expected:** the albums are reported as not found, Home offers **Forget this batch**, and after confirming it the photos are up for review again.
 
 ## Main library, optional
 26. With a backup, repeat steps 1-5 and 22 (then 24-25) on your main library.

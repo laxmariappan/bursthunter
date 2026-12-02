@@ -10,6 +10,7 @@
 //   POST  /groups/{id}/decision       { action: 'keep_all' }
 //                                     { action: 'reject_others', keeper_id? }   keys 1-9 send keeper_id
 // Each POST and PATCH redirects back: pass `preserveScroll` on the review page.
+//   DELETE /batches/{id}              forget a batch that cannot be undone (`Library.can_forget_batch`)
 //   GET   /photos/{id}/thumb, /full  images (`ReviewPhoto.thumb_url`, `full_url`); 404 if there is nothing to show
 // Not there yet: apply, undo (T4.4).
 
@@ -98,6 +99,11 @@ export interface Library extends LibraryProgress {
     last_batch: Batch | null;
     /** What `POST /batches/{id}/undo` would take back (PRD F10), or null. */
     undo_batch: Batch | null;
+    /**
+     * `undo_batch` cannot be undone: its folder is gone, or an undo did not find its albums. Offer
+     * `DELETE /batches/{id}`, after asking: it forgets the batch, changes no file and queues a scan.
+     */
+    can_forget_batch: boolean;
 }
 
 export interface HomeProps {
@@ -156,7 +162,8 @@ export interface ReviewProps {
 /**
  * Validation errors arrive in `usePage().props.errors`, one message per field: `path` and `permission_denied`
  * (adding a library), `kind`, `burst_gap_secs`, `similar_threshold`, `library` (busy), `decision`, `action`,
- * `keeper_id`, `apply` (`POST /libraries/{id}/apply`), `undo` (`POST /batches/{id}/undo`). `decision` and
+ * `keeper_id`, `apply` (`POST /libraries/{id}/apply`), `undo` (`POST /batches/{id}/undo`), `forget`
+ * (`DELETE /batches/{id}`). `decision` and
  * `action` are also set while an apply or undo has the library. `usePage().flash.toast` may hold a notice.
  *
  * Apply and undo are queued: the response only says that. Poll the status until it is no longer busy, then read

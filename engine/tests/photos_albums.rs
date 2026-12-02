@@ -4,8 +4,8 @@ use std::cell::RefCell;
 use std::io::{self, ErrorKind};
 
 use bursthunter_engine::photos_albums::{
-    AlbumId, AlbumKind, ApplyFailure, AssetId, CHUNK, CreatedAlbum, Date, Script, ScriptError, ScriptOutput,
-    ScriptRunner, add_script, apply, create_script, delete_script, remove_empty, undo,
+    self, AlbumId, AlbumKind, ApplyError, ApplyFailure, ApplyReport, AssetId, CHUNK, CreatedAlbum, Date, Pick, Script,
+    ScriptError, ScriptOutput, ScriptRunner, add_script, create_script, delete_script, remove_empty, undo,
 };
 
 fn date() -> Date {
@@ -13,9 +13,31 @@ fn date() -> Date {
 }
 
 fn ids(count: usize) -> Vec<AssetId> {
+    numbered(0xA, count)
+}
+
+fn numbered(series: u32, count: usize) -> Vec<AssetId> {
     (0..count)
-        .map(|n| format!("A0000000-0000-4000-8000-{n:012X}").parse().unwrap())
+        .map(|n| format!("{series:X}0000000-0000-4000-8000-{n:012X}").parse().unwrap())
         .collect()
+}
+
+fn pick(keepers: &[AssetId], rejects: &[AssetId]) -> Pick {
+    Pick {
+        keepers: keepers.to_vec(),
+        rejects: rejects.to_vec(),
+    }
+}
+
+/// Apply of a single group.
+fn apply(
+    runner: &Fake,
+    date: Date,
+    rejects: &[AssetId],
+    keepers: &[AssetId],
+    record: impl FnMut(&CreatedAlbum) -> io::Result<()>,
+) -> Result<ApplyReport, ApplyError> {
+    photos_albums::apply(runner, date, &[pick(keepers, rejects)], record)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -152,25 +174,25 @@ fn apply_creates_both_albums_and_records_each_before_adding_to_it() {
         (verb(script) == Verb::Create).then(|| Ok(reply(&format!("NEW/L0/040\n{} (2)", script.args()[0]))))
     });
     let mut recorded = Vec::new();
-    let report = apply(&fake, date(), &ids(201), &ids(2), |album| {
+    let report = apply(&fake, date(), &ids(201), &numbered(0xB, 2), |album| {
         recorded.push((album.clone(), fake.calls.borrow().len()));
         Ok(())
     })
     .unwrap();
 
     use Verb::{Add, Create};
-    assert_eq!(fake.verbs(), [Create, Add, Add, Create, Add]);
-    assert_eq!(recorded.iter().map(|(_, calls)| *calls).collect::<Vec<_>>(), [1, 4]);
+    assert_eq!(fake.verbs(), [Create, Add, Create, Add, Add]);
+    assert_eq!(recorded.iter().map(|(_, calls)| *calls).collect::<Vec<_>>(), [1, 3]);
     let names: Vec<_> = report.albums.iter().map(|a| a.album.name.as_str()).collect();
     assert_eq!(
         names,
         [
-            "BurstHunter \u{2013} Review 2026-12-02 (2)",
-            "BurstHunter \u{2013} Best 2026-12-02 (2)"
+            "BurstHunter \u{2013} Best 2026-12-02 (2)",
+            "BurstHunter \u{2013} Review 2026-12-02 (2)"
         ]
     );
     let counts: Vec<_> = report.albums.iter().map(|a| (a.requested, a.added)).collect();
-    assert_eq!(counts, [(201, 201), (2, 2)]);
+    assert_eq!(counts, [(2, 2), (201, 201)]);
 }
 
 #[test]
@@ -192,12 +214,51 @@ fn photos_that_are_not_found_are_reported() {
     let assets = ids(3);
     let gone = assets[1].clone();
     let lines = gone.as_str().to_owned();
-    let fake = Fake::new(move |_, script| (verb(script) == Verb::Add).then(|| Ok(reply(&lines))));
+    // The second add is the review album's.
+    let fake = Fake::new(move |number, _| (number == 3).then(|| Ok(reply(&lines))));
 
-    let report = apply(&fake, date(), &assets, &[], |_| Ok(())).unwrap();
+    let report = apply(&fake, date(), &assets, &numbered(0xB, 1), |_| Ok(())).unwrap();
 
-    assert_eq!(report.albums[0].added, 2);
-    assert_eq!(report.albums[0].not_found, [gone]);
+    assert_eq!(report.albums[1].added, 2);
+    assert_eq!(report.albums[1].not_found, [gone]);
+    assert!(report.left_alone.is_empty());
+}
+
+#[test]
+fn rejects_are_only_added_when_photos_knows_a_keeper_of_their_group() {
+    let keepers = numbered(0xB, 4);
+    let rejects = ids(3);
+    let picks = [
+        pick(&keepers[0..1], &rejects[0..1]),
+        pick(&keepers[1..3], &rejects[1..2]),
+        pick(&keepers[3..4], &rejects[2..3]),
+        pick(&[], &numbered(0xC, 1)),
+    ];
+    // The first keeper is gone, and one of the second group's two.
+    let gone = format!("{}\n{}", keepers[0].as_str(), keepers[1].as_str());
+    let fake = Fake::new(move |number, _| (number == 1).then(|| Ok(reply(&gone))));
+
+    let report = photos_albums::apply(&fake, date(), &picks, |_| Ok(())).unwrap();
+
+    assert_eq!(report.left_alone, [0, 3]);
+    let added: Vec<_> = fake.calls.borrow()[3].args()[1..].to_vec();
+    assert_eq!(added, [rejects[1].as_str(), rejects[2].as_str()]);
+    assert!(!report.nothing_found());
+}
+
+#[test]
+fn no_review_album_is_made_when_no_keeper_is_known_or_they_cannot_be_added() {
+    let unknown = Fake::new(|_, script| (verb(script) == Verb::Add).then(|| Ok(reply(&script.args()[1..].join("\n")))));
+    let report = apply(&unknown, date(), &ids(2), &numbered(0xB, 1), |_| Ok(())).unwrap();
+    assert_eq!(report.albums.len(), 1);
+    assert_eq!(report.albums[0].album.kind, AlbumKind::Best);
+    assert_eq!(report.left_alone, [0]);
+    assert_eq!(unknown.verbs(), [Verb::Create, Verb::Add]);
+
+    let failing = Fake::new(|number, _| (number == 1).then(|| failure(-1712)));
+    let error = apply(&failing, date(), &ids(2), &numbered(0xB, 1), |_| Ok(())).unwrap_err();
+    assert_eq!(error.report.albums.len(), 1);
+    assert_eq!(failing.verbs(), [Verb::Create, Verb::Add]);
 }
 
 #[test]
@@ -220,7 +281,7 @@ fn a_failure_part_way_reports_what_was_created() {
         (-10000, "(error -10000)"),
     ] {
         let fake = Fake::new(move |number, _| {
-            (number == 2).then(|| match answer {
+            (number == 4).then(|| match answer {
                 0 => Err(ErrorKind::TimedOut.into()),
                 number => failure(number),
             })
@@ -228,10 +289,10 @@ fn a_failure_part_way_reports_what_was_created() {
         let error = apply(&fake, date(), &ids(500), &ids(1), |_| Ok(())).unwrap_err();
         assert!(error.to_string().contains(expected), "{error}");
         assert!(!error.to_string().contains("private"));
-        assert_eq!(error.report.albums.len(), 1);
-        let result = &error.report.albums[0];
+        assert_eq!(error.report.albums.len(), 2);
+        let result = &error.report.albums[1];
         assert_eq!((result.requested, result.added), (500, 200));
-        assert_eq!(fake.verbs().len(), 3);
+        assert_eq!(fake.verbs().len(), 5);
     }
 }
 
@@ -243,14 +304,14 @@ fn unexpected_replies_are_errors() {
         "A/L0/040\nHolidays",
     ] {
         let fake = Fake::new(move |_, _| Some(Ok(reply(bad))));
-        let error = apply(&fake, date(), &ids(1), &[], |_| Ok(())).unwrap_err();
+        let error = apply(&fake, date(), &[], &ids(1), |_| Ok(())).unwrap_err();
         assert!(
             matches!(error.failure, ApplyFailure::Script(ScriptError::BadReply)),
             "{bad}"
         );
     }
     let fake = Fake::new(|_, script| (verb(script) == Verb::Add).then(|| Ok(reply("something else"))));
-    let error = apply(&fake, date(), &ids(1), &[], |_| Ok(())).unwrap_err();
+    let error = apply(&fake, date(), &[], &ids(1), |_| Ok(())).unwrap_err();
     assert!(matches!(error.failure, ApplyFailure::Script(ScriptError::BadReply)));
     assert_eq!(error.report.albums.len(), 1);
 }
@@ -300,7 +361,7 @@ fn undo_runs_nothing_for_a_record_without_our_name() {
 #[test]
 fn albums_that_got_nothing_are_reported_and_can_be_removed() {
     let rejects = ids(CHUNK + 1);
-    let keepers = ids(1);
+    let keepers = numbered(0xB, 1);
     // As with another library open: Photos knows none of the photos.
     let other_library =
         Fake::new(|_, script| (verb(script) == Verb::Add).then(|| Ok(reply(&script.args()[1..].join("\n")))));
@@ -309,13 +370,13 @@ fn albums_that_got_nothing_are_reported_and_can_be_removed() {
 
     let cleaner = Fake::working();
     let removed = remove_empty(&cleaner, &report);
-    assert_eq!(removed.deleted.len(), 2);
-    assert_eq!(cleaner.verbs(), [Verb::Delete, Verb::Delete]);
+    assert_eq!(removed.deleted.len(), 1);
+    assert_eq!(cleaner.verbs(), [Verb::Delete]);
 
     // One album received its photo; the other nothing.
-    let missing = keepers[0].as_str().to_owned();
+    let missing = rejects[0].as_str().to_owned();
     let fake = Fake::new(move |number, _| (number == 3).then(|| Ok(reply(&missing))));
-    let report = apply(&fake, date(), &ids(1), &keepers, |_| Ok(())).unwrap();
+    let report = apply(&fake, date(), &rejects[..1], &keepers, |_| Ok(())).unwrap();
     assert!(!report.nothing_found());
     let removed = remove_empty(&Fake::working(), &report);
     assert_eq!(removed.deleted, [report.albums[1].album.clone()]);
@@ -328,7 +389,7 @@ fn an_album_whose_chunks_did_not_all_succeed_is_not_called_empty() {
         2 => Some(failure(-1712)),
         _ => None,
     });
-    let error = apply(&fake, date(), &ids(CHUNK + 1), &[], |_| Ok(())).unwrap_err();
+    let error = apply(&fake, date(), &[], &ids(CHUNK + 1), |_| Ok(())).unwrap_err();
     assert!(!error.report.nothing_found());
     let cleaner = Fake::working();
     assert!(remove_empty(&cleaner, &error.report).deleted.is_empty());

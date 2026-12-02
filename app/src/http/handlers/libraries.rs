@@ -51,7 +51,7 @@ pub struct LibraryProgress {
 }
 
 impl LibraryProgress {
-    pub fn of(library: &Library) -> laravel::Result<Self> {
+    pub async fn of(library: &Library) -> laravel::Result<Self> {
         Ok(Self {
             id: library.id,
             status: library.status,
@@ -59,7 +59,7 @@ impl LibraryProgress {
             progress_total: library.progress_total,
             error: library.error.clone(),
             error_kind: library.error_kind,
-            stalled: scanning::is_stalled(library)?,
+            stalled: scanning::is_stalled(library).await?,
             not_downloaded_count: library.not_downloaded_count,
             hidden_count: library.hidden_count,
             unsupported_count: library.unsupported_count,
@@ -132,6 +132,8 @@ pub struct LibrarySummary {
     last_batch: Option<BatchSummary>,
     /// The batch that undo would take back (PRD F10).
     undo_batch: Option<BatchSummary>,
+    /// `undo_batch` cannot be undone any more: offer to forget it.
+    can_forget_batch: bool,
 }
 
 impl LibrarySummary {
@@ -162,9 +164,13 @@ impl LibrarySummary {
             .first()
             .await?;
         let undo_batch = batches::undoable(&library).await?;
+        let can_forget_batch = match &undo_batch {
+            Some(batch) if !library.status.is_busy() => batches::is_lost(&library, batch).await?,
+            _ => false,
+        };
 
         Ok(Self {
-            progress: LibraryProgress::of(&library)?,
+            progress: LibraryProgress::of(&library).await?,
             kind: library.kind,
             burst_gap_secs: library.burst_gap_secs,
             similar_threshold: library.similar_threshold,
@@ -173,6 +179,7 @@ impl LibrarySummary {
             stats,
             last_batch: last_batch.map(BatchSummary::of),
             undo_batch: undo_batch.map(BatchSummary::of),
+            can_forget_batch,
         })
     }
 }
