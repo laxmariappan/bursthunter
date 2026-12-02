@@ -48,7 +48,7 @@ Repo layout target:
 - [x] **T4.2** Routes + controllers from PRD §6 with validation. Owner: `backend`. Verify: feature tests per route.
 - [x] **T4.3** Safe image serving: canonicalize, ensure inside registered library (or Photos originals/derivatives dir, or thumb cache), stream with correct content-type. Owner: `backend`. Verify: tests incl. `../` traversal and symlink escape return 404.
 - [x] **T4.4** Apply + undo endpoints using engine `apply` (folder) or `photos_albums` (Photos). Owner: `backend`. Verify: feature tests.
-- [ ] **T4.5** Live progress: try broadcasting; else polling endpoint. Record decision. Owner: `backend`. Verify: progress visible in test.
+- [x] **T4.5** Live progress: try broadcasting; else polling endpoint. Record decision. Owner: `backend`. Verify: progress visible in test.
 
 ## M5: UI (Inertia + React + Tailwind)
 - [x] **T5.1** Home: libraries list with stats, "Add Folder" + "Add Apple Photos" forms, scan buttons, progress bars. Owner: `frontend`. Verify: build passes; page renders in smoke test.

@@ -211,7 +211,15 @@ Handlers in `app/src/http/handlers/`, one module per resource; page props are ty
 - The migration changes the `libraries.status` check, which rebuilds the table in SQLite; checked on a database with rows: nothing was lost.
 
 ## Progress transport
-(filled by T4.5: broadcasting or polling, and why)
+**Polling** (T4.5, PRD S2): the pages fetch `GET /libraries/{id}/status` every second while a library is busy (`useLibraryProgress`). Broadcasting stays off (`.env.example` keeps the skeleton's `log`; tests use `discard`).
+
+Decided from `broadcasting.md` and `websockets.md`; Reverb was not tried. It ships with the framework and needs no Redis or hosted service, but it is not trivial here:
+- Reaching a browser needs a second server, `reverb:start`, on its own port (behind the `reverb` Cargo feature). `laravel dev` does not start it, and the release binary would have to run it as another child process.
+- Scans run in the separate queue worker, so progress cannot be handed over in memory: it is published to Reverb (itself through the queue unless sent `immediately` / `send_now`, and the one worker is busy scanning).
+- It also needs app id, key and secret (release builds read no `.env`, so they would have to be generated, and the key handed to the built frontend), Echo and `pusher-js` packages, and a loopback bind and origin list of its own: Reverb defaults to `0.0.0.0` and any origin, outside our Host check.
+- Polling a loopback server costs next to nothing, and the saved row is the only state, so a reload or a restarted worker loses nothing.
+
+`tests/scan.rs` polls the endpoint during a real scan of 100 fixture photos and sees `0 < progress_done < progress_total`.
 
 ## Other
 

@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs;
@@ -255,6 +256,55 @@ async fn regrouping_uses_the_new_settings_without_the_files(_app: Application) -
     start_regroup(&mut library).await?;
 
     assert_eq!(groups(&library).await?, expected_groups(&expected));
+
+    Ok(())
+}
+
+/// PRD S2: the endpoint the pages poll shows a scan moving while it runs.
+#[laravel::test]
+async fn the_status_endpoint_shows_progress_while_a_scan_runs(app: Application) -> laravel::Result<()> {
+    let (_tmp, mut library, expected) = fixture_folder().await?;
+    // Progress is saved every 20 photos, so several times in a library of this size.
+    let root = PathBuf::from(&library.path);
+    for copy in 1..4 {
+        let folder = root.join(format!("copy_{copy}"));
+        fs::create_dir(&folder)?;
+        for file in &expected.files {
+            fs::copy(root.join(&file.rel_path), folder.join(file.rel_path.replace('/', "_")))?;
+        }
+    }
+    let total = 4 * expected.files.len() as u64;
+    let url = format!("/libraries/{}/status", library.id);
+    let finished = Cell::new(false);
+
+    let scan = async {
+        let scanned = start_scan(&mut library).await;
+        finished.set(true);
+        scanned
+    };
+    let poll = async {
+        let mut seen = Vec::new();
+        while !finished.get() {
+            seen.push(app.get(url.as_str()).await.assert_ok().json());
+        }
+        seen
+    };
+    let (scanned, seen) = tokio::join!(scan, poll);
+
+    assert!(scanned?);
+    assert!(
+        seen.iter().any(|progress| {
+            let done = progress["progress_done"].as_u64().unwrap();
+            progress["status"] == "scanning" && progress["progress_total"] == total && done > 0 && done < total
+        }),
+        "no progress seen in {} polls",
+        seen.len()
+    );
+    app.get(url.as_str())
+        .await
+        .assert_json_path("status", "ready")
+        .assert_json_path("progress_done", total)
+        .assert_json_path("progress_total", total);
 
     Ok(())
 }
