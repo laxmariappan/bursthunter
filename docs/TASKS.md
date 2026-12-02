@@ -18,7 +18,7 @@ Repo layout target:
 - [x] **T0.1** Run `scripts/preflight.sh`. Install anything missing that the script says can be auto-installed. Record tool versions in `DECISIONS.md`. Owner: `scaffolder`. Verify: preflight exits 0.
 - [x] **T0.2** `git init` at repo root (if not a repo), add `.gitignore` (target/, node_modules/, .bursthunter-data/, *.sqlite, fixtures output). First commit. Owner: `scaffolder`. Verify: `git log` shows commit.
 - [x] **T0.3** Create the app: `laravel new app --rust` (non-interactive flags if the CLI offers them). Read `app/CLAUDE.md`, `app/AGENTS.md`, and the skills it ships. Locate the framework's bundled Markdown docs for the installed version and write their path into `DECISIONS.md` under "Docs location". Owner: `scaffolder`. Verify: `app/Cargo.toml` exists; docs path recorded.
-- [ ] **T0.4** Switch the app to SQLite using the documented Cargo feature. DB file lives in `.bursthunter-data/bursthunter.sqlite` (gitignored). Owner: `scaffolder`. Verify: `laravel migrate` succeeds.
+- [x] **T0.4** Switch the app to SQLite using the documented Cargo feature. DB file lives in `.bursthunter-data/bursthunter.sqlite` (gitignored). Owner: `scaffolder`. Verify: `laravel migrate` succeeds.
 - [ ] **T0.5** Bind dev server to `127.0.0.1` only. Start `laravel dev` in background, curl `http://127.0.0.1:8000` returns 200, then stop it. Owner: `scaffolder`. Verify: status 200 logged in PROGRESS.
 - [ ] **T0.6** Create `engine/` as a library crate `bursthunter-engine` and add it to the app as a path dependency (or workspace member if the app is a workspace). Owner: `scaffolder`. Verify: `cargo build` in `app/` succeeds.
 

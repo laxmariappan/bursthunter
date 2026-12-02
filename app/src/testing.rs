@@ -15,6 +15,9 @@ pub fn configure() -> ApplicationBuilder {
             ("BCRYPT_ROUNDS", "4"),
             ("BROADCAST_CONNECTION", "discard"),
             ("CACHE_STORE", "memory"),
+            // Keeps test database copies away from the real data directory...
+            ("DATABASE_URL", "sqlite://storage/app/testing.sqlite?mode=rwc"),
+            ("DB_CONNECTION", "sqlite"),
             ("FEATURE_STORE", "memory"),
             ("INERTIA_SSR", "false"),
             ("MAIL_MAILER", "log"),

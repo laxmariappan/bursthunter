@@ -1,6 +1,7 @@
 use laravel::foundation::ApplicationBuilder;
 use laravel::{Application, inertia, model};
 
+use crate::config::database::DATA_DIR;
 use crate::http::middleware::{HandleInertiaRequests, example_middleware};
 use crate::models::User;
 use crate::routes;
@@ -24,6 +25,12 @@ pub fn configure() -> ApplicationBuilder {
                 web.append(inertia::middleware(HandleInertiaRequests))
                     .append(example_middleware);
             });
+        })
+        .booted(|app| async move {
+            // SQLite creates the database file but not its parent directory...
+            tokio::fs::create_dir_all(app.config().app.base_path.join(DATA_DIR)).await?;
+
+            laravel::Result::Ok(())
         })
 }
 

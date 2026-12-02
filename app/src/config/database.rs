@@ -1,15 +1,20 @@
 use laravel::config::database::{ConnectionConfig, Database};
 use laravel::config::{self, Env};
 
+/// The repository root's data directory, relative to the application's base path.
+pub const DATA_DIR: &str = "../.bursthunter-data";
+
+const DEFAULT_URL: &str = "sqlite://../.bursthunter-data/bursthunter.sqlite?mode=rwc";
+
 #[config::section]
 fn database(env: &Env) -> Database {
-    let mut database = Database::from_env(env);
+    let mut database = Database {
+        default: env.get("DB_CONNECTION").unwrap_or_else(|| "sqlite".to_owned()),
+        ..Database::default()
+    };
 
     database
-        .add_connection(
-            "postgres",
-            ConnectionConfig::new("postgres://postgres@127.0.0.1/laravel"),
-        )
+        .add_connection("sqlite", ConnectionConfig::new(DEFAULT_URL))
         .apply_env(env);
 
     database

@@ -34,17 +34,30 @@ Created with `~/.laravel/bin/laravel new app --rust` (stdin closed). The CLI lis
 | Part | Version / default |
 |---|---|
 | laravel-rust | 0.1.4 (axum 0.8.9, sqlx 0.9.1, tokio 1.54.1); edition 2024, `rust-version = 1.99` |
-| Cargo features | `database-postgres`, `redis`, `sqs` (SQLite switch is T0.4; see `database.md`) |
+| Cargo features | as created: `database-postgres`, `redis`, `sqs` (changed in T0.4, see Database) |
 | Frontend | Inertia 3.8.0, React 19.3.0, TypeScript 5.9.3, Tailwind 4.3.3, Vite Plus 1.8.0 |
 | Shipped extras | session auth guard, `User` model, users/sessions, cache and jobs migrations. PRD has no login: add no auth routes |
 
 - `package.json` asks for Node `^22.18.0 || ^24.11.0 || >=26.0.0`; this machine's default is v20.20.0. `npm run types:check` and `npm run build` pass on it anyway. `vp dev` and `vp check` are untested on 20.
-- `app/.cargo/config.toml` moves Cargo's build dir to `{cargo-cache-home}/build/laravel-rust`; final binaries still land in `app/target/`.
+- The skeleton's shared Cargo `build-dir` (`~/.cargo/build/laravel-rust`) is removed from `app/.cargo/config.toml`, as `development.md` allows. With it, two checkouts of this app shared artifacts: after a temporary copy was deleted, this repo reused its test binary, which still pointed at the copy (`unable to open database file`). Builds now stay in `app/target/`.
 - SQLite files are ignored by the root `.gitignore`, not `app/.gitignore`.
-- `app/.github/workflows/ci.yml` is inert: GitHub only runs workflows from the repo-root `.github/`.
 
 ## Database
 SQLite, file at `.bursthunter-data/bursthunter.sqlite`.
+
+Set up in T0.4, following the bundled `database.md`:
+- `app/Cargo.toml` features: `database-sqlite` only. `database-postgres`, `redis` and `sqs` are gone (each is only needed for its own driver). `opentelemetry` is not enabled.
+- `app/src/config/database.rs` defaults to the `sqlite` connection at `sqlite://../.bursthunter-data/bursthunter.sqlite?mode=rwc`, relative to `app/`. `DB_CONNECTION` and `DATABASE_URL` still override it.
+- A `booted` hook in `app/src/app.rs` creates `.bursthunter-data/`.
+- Session, cache and queue use the `database` drivers, set in `.env` / `.env.example`.
+- Tests use their own database copies under `app/storage/app/` (override in `src/testing.rs`), never the real data directory.
+- Fresh clone, no hand editing: in `app/`, run `npm ci && npm run build`, `laravel key:generate` (creates `.env` from `.env.example`), then `laravel migrate`.
+- Run the app and its commands from `app/`: `.env` and the relative paths depend on it.
+
+## Local only (PRD principle 2)
+- Removed the fonts.bunny.net stylesheet from `resources/views/app.html`; the CSS falls back to system fonts.
+- Removed the OTLP/Sentry examples and cloud service keys from `.env.example`; mail and SMS use `log`.
+- Deleted the skeleton's `app/.github/workflows/ci.yml` (inert in a subfolder, and assumed PostgreSQL).
 
 ## Progress transport
 (filled by T4.5: broadcasting or polling, and why)
