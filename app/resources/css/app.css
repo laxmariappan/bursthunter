@@ -6,9 +6,23 @@
 @source not '../../storage';
 @source not '../../target';
 
+/* System fonts only: BurstHunter loads nothing from the internet. */
 @theme {
     --font-sans:
-        'Instrument Sans', ui-sans-serif, system-ui, sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji',
-        'Segoe UI Symbol', 'Noto Color Emoji';
-    --font-serif: 'Instrument Serif', ui-serif, Georgia, serif;
+        ui-sans-serif, system-ui, sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji', 'Segoe UI Symbol',
+        'Noto Color Emoji';
+}
+
+@layer base {
+    :root {
+        color-scheme: light dark;
+    }
+
+    body {
+        @apply bg-white text-neutral-900 dark:bg-neutral-950 dark:text-neutral-100;
+    }
+
+    button:not(:disabled) {
+        cursor: pointer;
+    }
 }
