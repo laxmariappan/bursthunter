@@ -14,6 +14,8 @@ pub fn configure() -> ApplicationBuilder {
             ("APP_DEBUG", "true"),
             ("BCRYPT_ROUNDS", "4"),
             ("BROADCAST_CONNECTION", "discard"),
+            // Never the real data directory, whatever the build or the shell says...
+            ("BURSTHUNTER_DATA_DIR", "storage/app/.bursthunter-data"),
             ("CACHE_STORE", "memory"),
             // Keeps test database copies away from the real data directory...
             ("DATABASE_URL", "sqlite://storage/app/testing.sqlite?mode=rwc"),

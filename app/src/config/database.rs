@@ -1,10 +1,8 @@
 use laravel::config::database::{ConnectionConfig, Database};
 use laravel::config::{self, Env};
+use laravel::db::sqlx::sqlite::SqliteConnectOptions;
 
-/// The repository root's data directory, relative to the application's base path.
-pub const DATA_DIR: &str = "../.bursthunter-data";
-
-const DEFAULT_URL: &str = "sqlite://../.bursthunter-data/bursthunter.sqlite?mode=rwc";
+use super::data::DataDir;
 
 #[config::section]
 fn database(env: &Env) -> Database {
@@ -13,9 +11,13 @@ fn database(env: &Env) -> Database {
         ..Database::default()
     };
 
+    // A path, not a URL: the data directory may contain spaces or `?`.
+    let file = SqliteConnectOptions::new()
+        .filename(DataDir::from_env(env).database())
+        .create_if_missing(true);
     // The web server and the queue worker share one file: WAL lets reads carry on during a write, and a
     // second writer waits its turn instead of failing.
-    let sqlite = ConnectionConfig::new(DEFAULT_URL)
+    let sqlite = ConnectionConfig::sqlite(file)
         .initialize("PRAGMA busy_timeout = 15000")
         .initialize("PRAGMA journal_mode = WAL");
 

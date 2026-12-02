@@ -43,12 +43,11 @@ Created with `~/.laravel/bin/laravel new app --rust` (stdin closed). The CLI lis
 - SQLite files are ignored by the root `.gitignore`, not `app/.gitignore`.
 
 ## Database
-SQLite, file at `.bursthunter-data/bursthunter.sqlite`.
+SQLite, `bursthunter.sqlite` in the data directory (see "App data directory"; `.bursthunter-data/` in debug builds).
 
 Set up in T0.4, following the bundled `database.md`:
 - `app/Cargo.toml` features: `database-sqlite` only. `database-postgres`, `redis` and `sqs` are gone (each is only needed for its own driver). `opentelemetry` is not enabled.
-- `app/src/config/database.rs` defaults to the `sqlite` connection at `sqlite://../.bursthunter-data/bursthunter.sqlite?mode=rwc`, relative to `app/`. `DB_CONNECTION` and `DATABASE_URL` still override it.
-- A `booted` hook in `app/src/app.rs` creates `.bursthunter-data/`.
+- `app/src/config/database.rs` defaults to the `sqlite` connection on that file, built from SQLx options so any path works. `DB_CONNECTION` and `DATABASE_URL` still override it.
 - Session, cache and queue use the `database` drivers, set in `.env` / `.env.example`.
 - Tests use their own database copies under `app/storage/app/` (override in `src/testing.rs`), never the real data directory.
 - Fresh clone, no hand editing: in `app/`, run `npm ci && npm run build`, `laravel key:generate` (creates `.env` from `.env.example`), then `laravel migrate`.
@@ -121,7 +120,7 @@ Set up in T0.4, following the bundled `database.md`:
 - The app crate denies `clippy::unwrap_used` / `expect_used` outside tests (`lib.rs`, `main.rs`). No `allow` was needed.
 
 ## Deferred from M0 QA
-- `APP_DEBUG=true` in `app/.env.example`: the release path must use `false` (T6.2).
+- `APP_DEBUG=true` in `app/.env.example`: resolved in T3.2, release builds do not read `.env`.
 - Skeleton `Welcome.tsx` and its assets: replace in T5.1.
 - Skeleton `app/README.md` and the root `README.md` quick start: T6.3.
 
@@ -142,6 +141,19 @@ Models in `app/src/models/` (`Library`, `Photo`, `Group`, `Batch`, each with a f
 - SQLite: every connection sets `busy_timeout = 15000` and `journal_mode = WAL` (`database.md`, "Driver options"; `initialize`). Foreign keys are on by SQLx's default. `synchronous` stays at FULL so a recorded batch survives a power cut.
 - T4.x: a transaction that reads and then writes can fail with `SQLITE_BUSY` at once, whatever the timeout. Use `db::transaction_with_attempts`.
 - `app/Cargo.toml` builds the engine and its decoder crates with `opt-level = 2` in dev (not timed).
+
+## App data directory (T3.2)
+`app/src/config/data.rs`: section `DataDir`, set in `with_config`. Typed paths: `database()`, `thumbs(library_id)` (also holds HEIC conversions: the engine writes them into the `ThumbCache`), `photos_db_cache()`, `app_key_file()`.
+
+- Location: `BURSTHUNTER_DATA_DIR` if set (relative to the base path); else debug build `../.bursthunter-data`; else macOS `~/Library/Application Support/BurstHunter`, others `$XDG_DATA_HOME/bursthunter` or `~/.local/share/bursthunter`. The build profile decides, not `APP_ENV`.
+- Directories are 0700. A folder named by the variable is used only if new, empty or marked `.bursthunter-data-dir`, so nobody's folder gets its permissions changed. Anything leading into a `*.photoslibrary` is refused (new engine `scan::leads_into_photos_library`).
+- `APP_KEY`: if the environment has none, it is generated once into `app.key` (0600) in the data directory.
+- Release builds read **no `.env`**, only process variables (`app/src/release.rs`), so a developer's `.env` cannot turn on debug or point them at the repository. Unset means `APP_ENV=production`, `APP_DEBUG=false`; sessions and cache default to `database`.
+- Release migrations: before `serve` (also the bare binary) and `queue:work`, `main` runs the binary's own `migrate --force` in a child process under a lock on `migrate.lock`. The framework has no public in-process migrator. Debug builds still use `laravel migrate`.
+- The app calls `photos_source::sweep` when it boots (M2 QA 1).
+- Tests use `app/storage/app/.bursthunter-data` (`src/testing.rs`).
+- Checked with the release binary and a temporary `HOME`: fresh start migrated, `GET /` 200, only `127.0.0.1` listened.
+- Open for T4.1/T6.2: a release run still needs a `queue:work` process beside the server, and starts from `app/` (`public/`, `resources/views/`).
 
 ## Progress transport
 (filled by T4.5: broadcasting or polling, and why)
@@ -253,7 +265,7 @@ Columns read from that table (all required):
 - Thumbnails inside the scanned library are refused, even from a cache opened for another one.
 
 ## Deferred from M2 QA
-- T4.1: call `photos_source::sweep` on the Photos cache dir when the app starts (M2 QA 1; scans already sweep).
+- Done in T3.2: `photos_source::sweep` runs when the app starts (M2 QA 1).
 - T4.4/T5: when `ApplyReport::nothing_found()`, warn that Photos probably has another library open, offer `remove_empty`, and keep the batch undoable (M2 QA 2). A partly unfound apply needs the warning too.
 - T4.1: attach `Sips` to the Photos thumbnail cache, since a HEIC original wins over a JPEG derivative (M2 QA 5).
 - Fixed in the engine after the review: 1, 3, 4, 6, 7 and the engine side of 2.

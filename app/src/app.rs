@@ -1,13 +1,15 @@
+use bursthunter_engine::photos_source;
 use laravel::foundation::ApplicationBuilder;
 use laravel::http::middleware::TrustHosts;
-use laravel::{Application, inertia};
+use laravel::{Application, inertia, task};
 
-use crate::config::database::DATA_DIR;
+use crate::config::data::{self, DataDir, DataDirError};
 use crate::http::middleware::{HandleInertiaRequests, ensure_loopback_host};
-use crate::routes;
+use crate::{release, routes};
 
 pub fn configure() -> ApplicationBuilder {
-    Application::configure()
+    let application = Application::configure()
+        .with_config(data::apply)
         .with_migrations(laravel::db::migrations!("database/migrations"))
         .with_schema(laravel::db::schema!("database/schema"))
         .with_routing(|routing, _| {
@@ -23,11 +25,28 @@ pub fn configure() -> ApplicationBuilder {
             });
         })
         .booted(|app| async move {
-            // SQLite creates the database file but not its parent directory...
-            tokio::fs::create_dir_all(app.config().app.base_path.join(DATA_DIR)).await?;
+            let config = app.config();
+            let data = config.section::<DataDir>();
+            data.prepare()?;
+            if config.app.key.is_none() {
+                data.app_key(config.app.cipher)?;
+                return Err(DataDirError::KeyNotLoaded.into());
+            }
+
+            // A killed process can leave a copy of the Photos database behind.
+            let cache = data.photos_db_cache();
+            if let Err(error) = task::spawn_blocking(move || photos_source::sweep(&cache)).await? {
+                tracing::warn!(%error, "could not remove old copies of the Photos database");
+            }
 
             laravel::Result::Ok(())
-        })
+        });
+
+    if cfg!(debug_assertions) {
+        application
+    } else {
+        application.replace_env(release::process_environment())
+    }
 }
 
 pub fn create() -> Application {

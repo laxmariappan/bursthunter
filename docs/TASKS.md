@@ -41,7 +41,7 @@ Repo layout target:
 
 ## M3: App data layer
 - [x] **T3.1** Migrations + models for libraries, photos, groups, batches (PRD §6). Follow Laravel Rust conventions from the bundled docs. Owner: `backend`. Verify: `laravel migrate` fresh succeeds; model tests pass.
-- [ ] **T3.2** App data dir: `.bursthunter-data/` in dev; OS app-data dir in release. Thumbnail cache + Photos DB copies live here. Owner: `backend`. Verify: test.
+- [x] **T3.2** App data dir: `.bursthunter-data/` in dev; OS app-data dir in release. Thumbnail cache + Photos DB copies live here. Owner: `backend`. Verify: test.
 
 ## M4: Jobs and HTTP
 - [ ] **T4.1** `ScanLibrary` queue job: calls engine, upserts photos, updates progress every N files, then groups, sets status `ready`. Idempotent re-scan. Owner: `backend`. Verify: feature test on fixtures.

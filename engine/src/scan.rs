@@ -162,6 +162,13 @@ pub(crate) fn photo_kind(path: &Path) -> Option<PhotoKind> {
     }
 }
 
+/// Whether `path` is, or leads through links into, a Photos library. Nothing is created: call this before
+/// writing anywhere the user chose.
+pub fn leads_into_photos_library(path: &Path) -> io::Result<bool> {
+    let resolved = crate::paths::resolve(path).map_err(|(_, source)| source)?;
+    Ok(resolved.iter().any(is_photos_library))
+}
+
 /// Whether a file or folder name is that of a Photos library package.
 pub(crate) fn is_photos_library(name: &OsStr) -> bool {
     name.to_string_lossy().to_lowercase().ends_with(".photoslibrary")

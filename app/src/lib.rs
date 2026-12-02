@@ -7,6 +7,7 @@ pub mod events;
 pub mod http;
 pub mod listeners;
 pub mod models;
+pub mod release;
 pub mod routes;
 pub mod testing;
 
