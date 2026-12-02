@@ -24,7 +24,7 @@ Repo layout target:
 
 ## M1: Engine (pure Rust, heavily tested)
 - [x] **T1.1** Fixture generator: `cargo run -p bursthunter-engine --example make_fixtures -- <out>` (or `--manifest-path engine/Cargo.toml`). Generates deterministic images: 3 bursts of 5 (timestamps 0.5s apart via EXIF, or a sidecar mtime set with `filetime`), each burst has 1 sharp + blurred variants (Gaussian blur σ 1,2,3,4); 2 exact duplicates; 1 near duplicate (resized + recompressed); 5 unrelated singles; 1 over-exposed variant. Writes `expected.json` describing correct groups and best picks. Owner: `engine`. Verify: example runs, files + expected.json exist.
-- [ ] **T1.2** `scan` module: walk folder, filter extensions, skip hidden + `_bursthunter_review`, return `FileEntry { rel_path, size, mtime }`. Owner: `engine`. Verify: unit tests.
+- [x] **T1.2** `scan` module: walk folder, filter extensions, skip hidden + `_bursthunter_review`, return `FileEntry { rel_path, size, mtime }`. Owner: `engine`. Verify: unit tests.
 - [ ] **T1.3** `meta` module: EXIF `DateTimeOriginal` → fallback mtime; width/height. Owner: `engine`. Verify: unit tests.
 - [ ] **T1.4** `analyze` module: decode, downscale to 512px longest edge, phash, Laplacian variance, exposure penalty. Parallel with `rayon`. Owner: `engine`. Verify: test "blurred scores lower than sharp" for every σ.
 - [ ] **T1.5** `group` module: burst grouping + duplicate grouping + best pick, configurable thresholds. Owner: `engine`. Verify: integration test on fixtures matches `expected.json` exactly.

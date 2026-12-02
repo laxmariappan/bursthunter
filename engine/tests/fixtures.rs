@@ -1,5 +1,7 @@
 //! The fixtures are the ground truth for later engine tests, so their own properties are tested here.
 
+mod common;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::BufReader;
@@ -7,16 +9,11 @@ use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use bursthunter_engine::fixtures::{self, EXPECTED_FILE, Expected, ExpectedFile, FixtureError, GroupKind, TimeSource};
+use common::temp_dir;
 use image::imageops::FilterType;
 use image::{GrayImage, ImageReader};
 use image_hasher::{HashAlg, HasherConfig};
 use tempfile::TempDir;
-
-fn temp_dir() -> TempDir {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../.bursthunter-data/fixtures");
-    fs::create_dir_all(&root).unwrap();
-    tempfile::Builder::new().prefix("test-").tempdir_in(root).unwrap()
-}
 
 fn generated() -> (TempDir, PathBuf, Expected) {
     let tmp = temp_dir();

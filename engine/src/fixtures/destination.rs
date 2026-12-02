@@ -5,6 +5,7 @@ use std::io::{ErrorKind, Write};
 use std::path::{Component, Path, PathBuf};
 
 use super::FixtureError;
+use crate::scan::is_photos_library;
 
 const MARKER_FILE: &str = ".bursthunter-fixtures";
 const MARKER: &[u8] = b"bursthunter fixtures v1\n";
@@ -77,10 +78,7 @@ fn check(out: &Path, home: Option<&Path>) -> Result<PathBuf, FixtureError> {
         path: resolved.clone(),
         reason,
     };
-    if lowercase_parts(&resolved)
-        .iter()
-        .any(|part| part.ends_with(".photoslibrary"))
-    {
+    if resolved.iter().any(is_photos_library) {
         return Err(forbidden("it is inside a Photos library"));
     }
     let Some(home) = home else {
