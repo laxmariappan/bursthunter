@@ -65,7 +65,7 @@ Set up in T0.4, following the bundled `database.md`:
 `engine/` (`bursthunter-engine`) is a standalone, framework-free library; the app is not a workspace, so it is a path dependency (`../engine`) with its own `Cargo.lock` and `target/`. Non-test builds deny `clippy::unwrap_used` and `clippy::expect_used` (attribute in `lib.rs`).
 
 ## Fixtures (T1.1)
-`cargo run --manifest-path engine/Cargo.toml --example make_fixtures -- .bursthunter-data/fixtures/default`. Tests call `bursthunter_engine::fixtures::generate` (feature `fixtures`, always on for the engine's tests and examples; the app can enable it in its `[dev-dependencies]`). Engine dependencies are optional under that feature for now: T1.2+ makes the ones core modules use regular.
+`cargo run --manifest-path engine/Cargo.toml --example make_fixtures -- .bursthunter-data/fixtures/default`. Tests call `bursthunter_engine::fixtures::generate` (feature `fixtures`, always on for the engine's tests and examples; the app can enable it in its `[dev-dependencies]`). Only `serde_json` is still optional under that feature.
 
 25 photos, 960x720 unless noted, 5 groups and 5 singles. `expected.json` is the `fixtures::Expected` type.
 
@@ -87,6 +87,13 @@ Set up in T0.4, following the bundled `database.md`:
 - EXIF with a valid `OffsetTimeOriginal` uses it. Without one, the wall-clock time is read in the machine's local zone (`jiff`, system zone; daylight-saving gaps and folds resolved per RFC 5545). Reading it as UTC would shift it hours away from mtimes and Photos dates. Photos taken in another zone without an offset tag shift as a whole, so burst gaps are unaffected.
 - Blank, zeroed, impossible or pre-1900 `DateTimeOriginal` falls back to mtime. No other EXIF date tag is used.
 - Width and height are as displayed (EXIF orientation applied). Decoders do not rotate: T1.4 and T1.6 must apply `PhotoMeta::orientation`.
+
+## Analysis (T1.4)
+- `analyze::analyze_batch` returns one outcome per path, in input order; an `Analysis` is plain serde data. Re-scan: skip files whose `FileEntry::stamp()` equals the stored `Analysis::stamp`.
+- Measured on upright grayscale with a 512px longest edge (Triangle). Smaller photos are scaled **up** to it: measured at its own size, a 400px copy of a fixture scored 2.2x its original.
+- `phash`: 8x8 gradient dHash, 16 hex digits. `content_hash`: SHA-256 of the file, 64 hex digits (thumbnail key).
+- `exposure_penalty` is the share (0.0 to 1.0) of pixels below 5 or above 250; `sharpness` is stored unpenalised. T1.5 combines them.
+- Limits (`analyze::Options`): 250 MP, 65535 px per side, 512 MiB per file; at most 8 photos decoded at once. 32 synthetic 48 MP JPEGs on this Mac: 0.7 s, 1.9 GB peak memory.
 
 ## Host header allowlist (M0 QA)
 - `ensure_loopback_host` (`app/src/http/middleware/loopback_host.rs`) is prepended to the global middleware: any `Host` other than `127.0.0.1`, `localhost` or `[::1]`, with an optional port, or a missing one, gets `400`. It guards against DNS rebinding.

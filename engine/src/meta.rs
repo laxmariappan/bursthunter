@@ -5,8 +5,9 @@
 //! zone: unless `OffsetTimeOriginal` is present, it is read in this machine's local time zone.
 
 use std::fs::File;
-use std::io::{self, BufReader, Seek};
+use std::io::{self, BufRead, BufReader, Seek};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use image::{ImageDecoder, ImageError, ImageReader};
 use jiff::tz::{Offset, TimeZone};
@@ -30,12 +31,8 @@ pub struct PhotoMeta {
 }
 
 /// Where a capture time came from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "fixtures",
-    derive(serde::Serialize, serde::Deserialize),
-    serde(rename_all = "snake_case")
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum TimeSource {
     /// EXIF `DateTimeOriginal`.
     Exif,
@@ -78,31 +75,47 @@ pub fn read(path: &Path) -> Result<PhotoMeta, MetaError> {
         .dimensions();
 
     reader.rewind().map_err(io_error)?;
-    let exif = exif::Reader::new()
-        .continue_on_error(true)
-        .read_from_container(&mut reader)
-        .or_else(|error| error.distill_partial_result(|_| {}))
-        .ok();
+    Ok(Header::read(&mut reader).describe(modified, (width, height)))
+}
 
-    let orientation = exif.as_ref().and_then(orientation).unwrap_or(Orientation::NoTransforms);
-    let sideways = matches!(
-        orientation,
-        Orientation::Rotate90 | Orientation::Rotate270 | Orientation::Rotate90FlipH | Orientation::Rotate270FlipH
-    );
-    let (width, height) = if sideways { (height, width) } else { (width, height) };
+/// What the EXIF block says, for callers that already have the bytes and decode the image themselves.
+pub(crate) struct Header {
+    taken_ms: Option<i64>,
+    orientation: Orientation,
+}
 
-    let (captured_at_ms, time_source) = match exif.as_ref().and_then(|e| exif_time(e, &TimeZone::system())) {
-        Some(taken) => (taken, TimeSource::Exif),
-        None => (unix_nanos(modified).div_euclid(1_000_000), TimeSource::Mtime),
-    };
+impl Header {
+    pub(crate) fn read(reader: &mut (impl BufRead + Seek)) -> Self {
+        let exif = exif::Reader::new()
+            .continue_on_error(true)
+            .read_from_container(reader)
+            .or_else(|error| error.distill_partial_result(|_| {}))
+            .ok();
+        Self {
+            taken_ms: exif.as_ref().and_then(|e| exif_time(e, &TimeZone::system())),
+            orientation: exif.as_ref().and_then(orientation).unwrap_or(Orientation::NoTransforms),
+        }
+    }
 
-    Ok(PhotoMeta {
-        captured_at_ms,
-        time_source,
-        width,
-        height,
-        orientation,
-    })
+    /// Combines the EXIF values with the file's mtime and the dimensions of the pixels as stored.
+    pub(crate) fn describe(self, modified: SystemTime, (width, height): (u32, u32)) -> PhotoMeta {
+        let sideways = matches!(
+            self.orientation,
+            Orientation::Rotate90 | Orientation::Rotate270 | Orientation::Rotate90FlipH | Orientation::Rotate270FlipH
+        );
+        let (width, height) = if sideways { (height, width) } else { (width, height) };
+        let (captured_at_ms, time_source) = match self.taken_ms {
+            Some(taken) => (taken, TimeSource::Exif),
+            None => (unix_nanos(modified).div_euclid(1_000_000), TimeSource::Mtime),
+        };
+        PhotoMeta {
+            captured_at_ms,
+            time_source,
+            width,
+            height,
+            orientation: self.orientation,
+        }
+    }
 }
 
 fn orientation(exif: &exif::Exif) -> Option<Orientation> {

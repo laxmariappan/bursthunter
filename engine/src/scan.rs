@@ -27,6 +27,23 @@ impl FileEntry {
     pub fn mtime_nanos(&self) -> i64 {
         unix_nanos(self.mtime)
     }
+
+    /// Compare with the stamp stored from an earlier analysis: if equal, the file need not be analysed again.
+    pub fn stamp(&self) -> FileStamp {
+        FileStamp {
+            size: self.size,
+            mtime_nanos: self.mtime_nanos(),
+        }
+    }
+}
+
+/// Size and modification time: together with the path, what tells a changed file apart (PRD F2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub struct FileStamp {
+    /// In bytes.
+    pub size: u64,
+    /// Nanoseconds since the Unix epoch.
+    pub mtime_nanos: i64,
 }
 
 /// What [`scan`] found. Every list is sorted by relative path.

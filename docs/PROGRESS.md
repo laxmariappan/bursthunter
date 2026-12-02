@@ -12,3 +12,4 @@ Append-only. Format: `YYYY-MM-DD HH:MM T#.# done|failed|blocked: one line`
 2026-12-02 15:33 T1.1 done: fixture generator: 25 images, 5 groups, 5 singles, expected.json; deterministic
 2026-12-02 15:35 T1.2 done: scan module: sorted FileEntry, skips hidden/review/photoslibrary, no symlink following, HEIC counted
 2026-12-02 15:38 T1.3 done: meta module: EXIF DateTimeOriginal (UTC ms) with mtime fallback, oriented width/height
+2026-12-02 15:44 T1.4 done: analyze module: dHash, Laplacian sharpness, exposure penalty, SHA-256; blurred<sharp for all sigma
