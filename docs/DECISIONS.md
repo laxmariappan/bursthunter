@@ -23,7 +23,25 @@ Recorded by T0.1 (2026-12-02), macOS 26.6.2 (25G83), arm64.
 - `scripts/preflight.sh` now checks `~/.laravel/bin/laravel` first and handles PATH entries containing spaces. It saves the resolved path to `.bursthunter-data/laravel-cli-path` (gitignored).
 
 ## Docs location
-(filled by T0.3: path to the framework's bundled Markdown docs for the installed version)
+`~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/laravel-rust-0.1.4/docs` (laravel-rust 0.1.4, matches `app/Cargo.lock`). Start at `documentation.md`.
+
+- Re-locate after any upgrade: run `.agents/skills/writing-laravel-rust-apps/scripts/docs-path.sh` from `app/`.
+- Agent guidance: `app/AGENTS.md` (`app/CLAUDE.md` imports it) and 7 skills under `app/.agents/skills/`.
+
+## App skeleton (T0.3)
+Created with `~/.laravel/bin/laravel new app --rust` (stdin closed). The CLI lists no Rust-specific options, so nothing optional (auth, teams, cloud) was chosen. No nested git repo was created.
+
+| Part | Version / default |
+|---|---|
+| laravel-rust | 0.1.4 (axum 0.8.9, sqlx 0.9.1, tokio 1.54.1); edition 2024, `rust-version = 1.99` |
+| Cargo features | `database-postgres`, `redis`, `sqs` (SQLite switch is T0.4; see `database.md`) |
+| Frontend | Inertia 3.8.0, React 19.3.0, TypeScript 5.9.3, Tailwind 4.3.3, Vite Plus 1.8.0 |
+| Shipped extras | session auth guard, `User` model, users/sessions, cache and jobs migrations. PRD has no login: add no auth routes |
+
+- `package.json` asks for Node `^22.18.0 || ^24.11.0 || >=26.0.0`; this machine's default is v20.20.0. `npm run types:check` and `npm run build` pass on it anyway. `vp dev` and `vp check` are untested on 20.
+- `app/.cargo/config.toml` moves Cargo's build dir to `{cargo-cache-home}/build/laravel-rust`; final binaries still land in `app/target/`.
+- SQLite files are ignored by the root `.gitignore`, not `app/.gitignore`.
+- `app/.github/workflows/ci.yml` is inert: GitHub only runs workflows from the repo-root `.github/`.
 
 ## Database
 SQLite, file at `.bursthunter-data/bursthunter.sqlite`.

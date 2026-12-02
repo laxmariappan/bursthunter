@@ -53,7 +53,7 @@ find_laravel_rust_cli() {
 CLI="$(find_laravel_rust_cli || true)"
 if [ -z "$CLI" ] && [ "$AUTO_INSTALL" = "1" ]; then
   warn "Laravel CLI with --rust not found, installing from laravel.com…"
-  curl -fsSL https://laravel.com/install.sh | sh
+  curl -fsSL https://laravel.com/install.sh | LARAVEL_CLI_NO_MODIFY_PATH=1 sh
   export PATH="$HOME/.laravel/bin:$HOME/.local/bin:$PATH"
   CLI="$(find_laravel_rust_cli || true)"
 fi
