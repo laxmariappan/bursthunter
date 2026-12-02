@@ -3,6 +3,7 @@
 use std::fs;
 use std::path::Path;
 
+use app::actions::batches::PendingRejects;
 use app::actions::scanning::start_scan;
 use app::models::{Batch, BatchStatus, Decision, Library, LibraryKind, Photo};
 use bursthunter_engine::fixtures::{self, Expected};
@@ -59,8 +60,10 @@ async fn a_review_folder_is_not_added_as_a_library(app: Application) -> laravel:
 }
 
 async fn apply(app: &Application, library: &Library) {
+    let pending = PendingRejects::of(library.id).await.unwrap();
     app.post(format!("/libraries/{}/apply", library.id))
         .header("sec-fetch-site", "same-origin")
+        .json(json!({ "rejects_fingerprint": pending.fingerprint }))
         .await
         .assert_redirect();
 }

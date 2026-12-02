@@ -5,6 +5,7 @@ use laravel::time::Timestamp;
 use laravel::validation::invalid;
 use serde::Serialize;
 
+use crate::actions::batches::PendingRejects;
 use crate::actions::libraries::{self, Refusal};
 use crate::actions::{batches, scanning};
 use crate::http::handlers::home;
@@ -76,6 +77,8 @@ pub struct LibraryStats {
     groups: u64,
     rejects_pending: u64,
     reclaimable_bytes: u64,
+    /// Names exactly the pending rejects: apply is confirmed with it.
+    rejects_fingerprint: String,
     /// Of `groups`, those with every photo rejected, which apply leaves alone.
     groups_all_rejected: u64,
 }
@@ -139,13 +142,14 @@ pub struct LibrarySummary {
 impl LibrarySummary {
     pub async fn of(library: Library) -> laravel::Result<Self> {
         let unmoved = || library.photos().filter(Photo::moved_batch_id.is_null());
-        let rejects = || unmoved().filter(Photo::decision.eq(Decision::Reject));
-        let reclaimable: Option<i64> = rejects().sum(Photo::size_bytes).await?;
+        // Read first: whatever is read after it is as new or newer, and apply refuses an older fingerprint.
+        let pending = PendingRejects::of(library.id).await?;
         let stats = LibraryStats {
             photos: unmoved().count().await?,
             groups: library.groups().filter(Group::reviewable()).count().await?,
-            rejects_pending: rejects().count().await?,
-            reclaimable_bytes: u64::try_from(reclaimable.unwrap_or(0))?,
+            rejects_pending: pending.count,
+            reclaimable_bytes: pending.bytes,
+            rejects_fingerprint: pending.fingerprint,
             groups_all_rejected: library
                 .groups()
                 .filter(
@@ -159,6 +163,7 @@ impl LibrarySummary {
         };
         let last_batch = library
             .batches()
+            .filter(Batch::dismissed.eq(false))
             .order_by(Batch::updated_at.desc())
             .order_by(Batch::id.desc())
             .first()

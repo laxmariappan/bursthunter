@@ -93,8 +93,8 @@ export default function Review({ library, groups }: ReviewProps) {
         const target = event.target instanceof Element ? event.target : null;
         if (target?.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return;
         if (document.querySelector('dialog[open]')) return;
-        // On a focused link or button `Enter` keeps its usual meaning; on a photo it means "next group".
-        if (event.key === 'Enter' && target?.closest('a, button:not([data-thumb])')) return;
+        // On a focused control `Enter` keeps its usual meaning; on a photo it means "next group".
+        if (event.key === 'Enter' && target?.closest('a, summary, button:not([data-thumb])')) return;
 
         if (decisions.isLeaving()) return;
 
@@ -107,8 +107,9 @@ export default function Review({ library, groups }: ReviewProps) {
         else if (event.key === 'ArrowRight' || event.key === 'Enter') move(1);
         else if (event.repeat || locked) return;
         else if (/^[1-9]$/.test(event.key)) decisions.pick(group.id, Number(event.key));
-        else if (event.key === 'k') decisions.keepAll(group.id);
-        else if (event.key === 'x') decisions.rejectOthers(group.id);
+        // Caps Lock sends capitals; Shift has been ruled out above.
+        else if (event.key.toLowerCase() === 'k') decisions.keepAll(group.id);
+        else if (event.key.toLowerCase() === 'x') decisions.rejectOthers(group.id);
         else return;
 
         event.preventDefault();
@@ -173,7 +174,11 @@ export default function Review({ library, groups }: ReviewProps) {
                 <ForgetBatch library={library} progress={progress} />
 
                 <div className="flex flex-wrap items-center gap-2 empty:hidden">
-                    <BatchActions library={library} progress={progress} saving={decisions.saving} />
+                    <BatchActions
+                        library={library}
+                        progress={progress}
+                        behind={decisions.saving || decisions.unconfirmed}
+                    />
                     {(progress.stalled ||
                         (progress.status === 'error' && progress.error_kind !== 'permission_denied')) && (
                         <ScanButton id={library.id} label="Scan again" />
@@ -222,13 +227,15 @@ export default function Review({ library, groups }: ReviewProps) {
                 {decisions.error && (
                     <div role="alert" className={`${alert} flex items-center gap-3 !py-2`}>
                         <p>{decisions.error}</p>
-                        <button type="button" onClick={decisions.dismiss} className="font-medium underline">
-                            Dismiss
-                        </button>
+                        {!decisions.unconfirmed && (
+                            <button type="button" onClick={decisions.dismiss} className="font-medium underline">
+                                Dismiss
+                            </button>
+                        )}
                     </div>
                 )}
                 <p role="status" className="text-sm text-neutral-500 empty:hidden dark:text-neutral-400">
-                    {edge ?? (decisions.saving ? 'Saving…' : '')}
+                    {[edge, decisions.saving ? 'Saving…' : null].filter(Boolean).join(' ')}
                 </p>
                 <ul
                     aria-label="Keyboard shortcuts"

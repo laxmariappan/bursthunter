@@ -21,6 +21,7 @@ use bursthunter_engine::serve::{self, LibraryLayout};
 use laravel::db::Condition;
 use laravel::model::{create, update};
 use laravel::{db, task};
+use sha2::{Digest, Sha256};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::actions::scanning::{self, LibraryLock};
@@ -42,6 +43,10 @@ pub enum Refusal {
     Busy,
     #[error("Scan this library again before applying.")]
     NotReady,
+    #[error(
+        "Your rejects have changed since this page showed them, so nothing was done. Check them, then confirm again."
+    )]
+    Changed,
     #[error("Nothing is marked to reject.")]
     NothingToReject,
     #[error("Every group with rejects has no photo marked to keep. Keep at least one photo in a group.")]
@@ -55,6 +60,38 @@ pub enum Refusal {
          library is on an external drive, connect it. Then try Undo."
     )]
     NotLost,
+}
+
+/// The rejects waiting in a library, from one read of the rows, so that the count, the size and the fingerprint
+/// speak of the same photos. The fingerprint changes if any of them, its group or its content does.
+pub struct PendingRejects {
+    pub count: u64,
+    pub bytes: u64,
+    pub fingerprint: String,
+}
+
+impl PendingRejects {
+    pub async fn of(library_id: i64) -> laravel::Result<Self> {
+        let rejected =
+            Photo::library_id.eq(library_id) & Photo::moved_batch_id.is_null() & Photo::decision.eq(Decision::Reject);
+        let rows: Vec<(i64, Option<i64>, i64, String)> = db::table("photos")
+            .filter(rejected)
+            .select(["id", "group_id", "size_bytes", "content_hash"])
+            .order_by("id")
+            .get()
+            .await?;
+        let mut digest = Sha256::new();
+        let mut bytes = 0;
+        for (id, group_id, size, content_hash) in &rows {
+            digest.update(format!("{id} {} {content_hash}\n", group_id.unwrap_or_default()));
+            bytes += u64::try_from(*size)?;
+        }
+        Ok(Self {
+            count: rows.len() as u64,
+            bytes,
+            fingerprint: digest.finalize().iter().map(|byte| format!("{byte:02x}")).collect(),
+        })
+    }
 }
 
 /// What apply takes: the unmoved photos of the groups that still offer a choice.
@@ -88,29 +125,25 @@ struct Applied {
     trouble: Option<(BatchError, String)>,
 }
 
-/// Queues an apply of the library's rejects, under a new batch.
-pub async fn start_apply(library: &mut Library) -> laravel::Result<Result<Batch, Refusal>> {
+/// Queues an apply of the library's rejects, under a new batch. `confirmed` is the fingerprint of the
+/// [`PendingRejects`] the user was shown: if they have changed since, nothing is queued.
+pub async fn start_apply(library: &mut Library, confirmed: &str) -> laravel::Result<Result<Batch, Refusal>> {
     let Some(lock) = LibraryLock::try_acquire(library.id)? else {
         return Ok(Err(Refusal::Busy));
     };
-    let ready = Library::status.eq(LibraryStatus::Ready);
-    if !claim(library, LibraryStatus::Applying, ready).await? {
-        return Ok(Err(if library.status.is_busy() {
-            Refusal::Busy
-        } else {
-            Refusal::NotReady
-        }));
-    }
-    let opened = open_batch(library).await;
+    let id = library.id;
+    // No decision can be saved between the comparison and the claim, and none after the claim.
+    let opened = db::transaction_with_attempts(SAVE_ATTEMPTS, async |_tx| {
+        take_write_lock().await?;
+        open_batch(id, confirmed).await
+    })
+    .await?;
     // The job takes the lock itself, at once on the `sync` connection.
     drop(lock);
+    library.refresh().await?;
     let batch = match opened {
-        Ok(Ok(batch)) => batch,
-        other => {
-            release(library.id, LibraryStatus::Applying).await?;
-            library.refresh().await?;
-            return other;
-        }
+        Ok(batch) => batch,
+        Err(refusal) => return Ok(Err(refusal)),
     };
     let job = ApplyBatch { batch: batch.clone() };
     if let Err(error) = job.dispatch().await {
@@ -121,8 +154,19 @@ pub async fn start_apply(library: &mut Library) -> laravel::Result<Result<Batch,
     Ok(Ok(batch))
 }
 
-async fn open_batch(library: &Library) -> laravel::Result<Result<Batch, Refusal>> {
-    let selection = select(library).await?;
+/// Call inside a transaction that holds the write lock.
+async fn open_batch(library_id: i64, confirmed: &str) -> laravel::Result<Result<Batch, Refusal>> {
+    let mut library = Library::find_or_fail(library_id).await?;
+    if library.status.is_busy() {
+        return Ok(Err(Refusal::Busy));
+    }
+    if library.status != LibraryStatus::Ready {
+        return Ok(Err(Refusal::NotReady));
+    }
+    if PendingRejects::of(library_id).await?.fingerprint != confirmed {
+        return Ok(Err(Refusal::Changed));
+    }
+    let selection = select(&library).await?;
     if selection.rejects().next().is_none() {
         return Ok(Err(if selection.skipped == 0 {
             Refusal::NothingToReject
@@ -130,7 +174,15 @@ async fn open_batch(library: &Library) -> laravel::Result<Result<Batch, Refusal>
             Refusal::NoKeeper
         }));
     }
-    Ok(Ok(create!(Batch { library: library }).await?))
+    let ready = Library::status.eq(LibraryStatus::Ready);
+    if !claim(&mut library, LibraryStatus::Applying, ready).await? {
+        return Ok(Err(Refusal::Busy));
+    }
+    Ok(Ok(create!(Batch {
+        library: &library,
+        rejects_fingerprint: confirmed.to_owned(),
+    })
+    .await?))
 }
 
 /// Queues the undo of a batch, which must be the last one of its library that has something to take back.
@@ -185,6 +237,8 @@ pub async fn forget(batch: &Batch) -> laravel::Result<Result<(), Refusal>> {
         let moved = batch.photos().get().await?;
         unmark(&moved.iter().map(|photo| photo.id).collect::<Vec<_>>()).await?;
         batch.clone().delete().await?;
+        // Or the result of an older batch would now read as what just happened.
+        update!(Batch::query().filter(Batch::library_id.eq(batch.library_id)) { dismissed: true }).await?;
         Ok(())
     })
     .await?;
@@ -275,13 +329,41 @@ pub async fn apply(mut batch: Batch, lock: LibraryLock, photos: &PhotosAutomatio
         return release(library.id, LibraryStatus::Applying).await;
     }
     recover(&library, Some(batch.id)).await?;
-    let selection = select(&library).await?;
+    let Some(selection) = confirmed_selection(&library, &batch).await? else {
+        cancel_changed(&mut batch).await?;
+        return release(library.id, LibraryStatus::Applying).await;
+    };
     let total = selection.rejects().count() as u64;
     update!(library { progress_total: total }).await?;
     match library.kind {
         LibraryKind::Folder => move_rejects(&library, batch, selection, lock).await,
         LibraryKind::ApplePhotos => fill_albums(&library, batch, selection, lock, photos.runner()).await,
     }
+}
+
+/// What `batch` is to take, or `None` if the rejects are no longer the ones that were confirmed. Decisions are
+/// closed while the apply waits, but the job does not rely on that alone.
+async fn confirmed_selection(library: &Library, batch: &Batch) -> laravel::Result<Option<Selection>> {
+    db::transaction_with_attempts(SAVE_ATTEMPTS, async |_tx| {
+        take_write_lock().await?;
+        let found = PendingRejects::of(library.id).await?.fingerprint;
+        if batch.rejects_fingerprint.as_ref() != Some(&found) {
+            return Ok(None);
+        }
+        select(library).await.map(Some)
+    })
+    .await
+}
+
+async fn cancel_changed(batch: &mut Batch) -> laravel::Result<()> {
+    let message = "Your rejects changed before apply could start, so nothing was moved. Check them, then apply again.";
+    update!(batch {
+        status: BatchStatus::Partial,
+        error: message.to_owned(),
+        error_kind: BatchError::Cancelled,
+    })
+    .await?;
+    Ok(())
 }
 
 /// The work of [`UndoBatch`]. Safe to repeat.
@@ -964,6 +1046,7 @@ async fn mark_undone(batch: &mut Batch, notice: Option<String>) -> laravel::Resu
         status: BatchStatus::Undone,
         undone_at: laravel::now().timestamp(),
         files_failed: 0_u64,
+        dismissed: false,
         error: notice,
         error_kind: None::<BatchError>,
         problems: db::Json(Vec::<Problem>::new()),
@@ -979,6 +1062,7 @@ async fn note(batch: &mut Batch, kind: BatchError, message: String, problems: Ve
     problems.truncate(PROBLEMS_KEPT);
     update!(batch {
         files_failed: failed,
+        dismissed: false,
         error: message,
         error_kind: kind,
         problems: db::Json(problems),

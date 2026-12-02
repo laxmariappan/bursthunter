@@ -12,7 +12,7 @@
 // Each POST and PATCH redirects back: pass `preserveScroll` on the review page.
 //   DELETE /batches/{id}              forget a batch that cannot be undone (`Library.can_forget_batch`)
 //   GET   /photos/{id}/thumb, /full  images (`ReviewPhoto.thumb_url`, `full_url`); 404 if there is nothing to show
-//   POST  /libraries/{id}/apply       move rejects, or add them to Photos albums (queued)
+//   POST  /libraries/{id}/apply       { rejects_fingerprint }: move rejects, or add them to Photos albums (queued)
 //   POST  /batches/{id}/undo          take back `Library.undo_batch` (queued)
 
 export type LibraryKind = 'folder' | 'apple_photos';
@@ -45,6 +45,8 @@ export interface LibraryStats {
     groups: number;
     rejects_pending: number;
     reclaimable_bytes: number;
+    /** Names exactly the pending rejects. Send it back to confirm an apply: it is refused if they have changed. */
+    rejects_fingerprint: string;
     /** Of `groups`, those with every photo rejected: apply leaves them alone. Warn before applying. */
     groups_all_rejected: number;
 }

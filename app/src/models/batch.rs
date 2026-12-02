@@ -56,6 +56,11 @@ pub struct Batch {
     pub library_id: i64,
     #[default]
     pub status: BatchStatus,
+    /// Of the rejects the user confirmed. Apply moves nothing if they are no longer these.
+    pub rejects_fingerprint: Option<String>,
+    /// Its result is no longer news: a newer batch has been forgotten since.
+    #[default]
+    pub dismissed: bool,
     /// Folder libraries only.
     pub manifest_path: Option<String>,
     /// Apple Photos libraries only: the albums BurstHunter created.

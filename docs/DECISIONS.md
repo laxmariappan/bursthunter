@@ -213,6 +213,14 @@ Handlers in `app/src/http/handlers/`, one module per resource; page props are ty
 - Checked live on generated fixtures with a temporary data directory and the queue worker: apply moved 15 photos, undo left the library byte-identical, requests answered in about 5 ms. The Photos flow ran only against the fake.
 - The migration changes the `libraries.status` check, which rebuilds the table in SQLite; checked on a database with rows: nothing was lost.
 
+## Apply is confirmed against what was shown (M5 QA)
+- `library.stats.rejects_fingerprint` (SHA-256 over id, group and content hash of every unmoved reject, from the same read as the count and size) is posted as `rejects_fingerprint`. `start_apply` compares and claims in one write-locked transaction and refuses a mismatch. It is kept on the batch; `ApplyBatch` compares again before moving and cancels the batch otherwise.
+- Review reads the summary before the groups, so a change in between can only make apply refuse.
+- The confirm dialog posts the fingerprint it opened with; if the props change meanwhile, confirming waits for "Show how it is now".
+- `resources/js/lib/freshness.ts` reloads the props after a history restore and on tab focus or visibility. A failed decision blocks Apply until a reload succeeds.
+- Forgetting a batch sets `batches.dismissed` on the library's other batches, so their old results are not shown as news; a later undo of one clears it.
+- New migration: run `laravel migrate` in `app/` for an existing debug database (release builds migrate themselves).
+
 ## Progress transport
 **Polling** (T4.5, PRD S2): the pages fetch `GET /libraries/{id}/status` every second while a library is busy (`useLibraryProgress`). Broadcasting stays off (`.env.example` keeps the skeleton's `log`; tests use `discard`).
 

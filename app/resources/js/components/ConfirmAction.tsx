@@ -2,6 +2,8 @@ import { Form } from '@inertiajs/react';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { alert, primaryButton, secondaryButton } from '@/components/styles';
 
+const OUTDATED = 'This changed while the question was open.';
+
 interface Props {
     /** Where the confirmed `POST` goes. */
     action: string;
@@ -12,34 +14,45 @@ interface Props {
     confirm: string;
     disabled: boolean;
     primary?: boolean;
+    /** There is nothing to do: no button. */
+    empty?: boolean;
+    /**
+     * A field naming exactly what the dialog describes, posted with the confirmation. If it changes while the
+     * dialog is open, the old description stays until the user asks for the new one.
+     */
+    shown?: { name: string; value: string };
     /** What will happen. */
     children: ReactNode;
 }
 
 /** A button that first says what will happen, and posts only once that is confirmed. */
-export default function ConfirmAction({ label, disabled, primary = false, ...dialog }: Props) {
+export default function ConfirmAction({ label, primary = false, empty = false, ...dialog }: Props) {
     const [open, setOpen] = useState(false);
 
     return (
         <>
-            <button
-                type="button"
-                disabled={disabled}
-                onClick={() => setOpen(true)}
-                className={primary ? primaryButton : secondaryButton}
-            >
-                {label}
-            </button>
-            {open && <ConfirmDialog {...dialog} disabled={disabled} onClose={() => setOpen(false)} />}
+            {!empty && (
+                <button
+                    type="button"
+                    disabled={dialog.disabled}
+                    onClick={() => setOpen(true)}
+                    className={primary ? primaryButton : secondaryButton}
+                >
+                    {label}
+                </button>
+            )}
+            {open && <ConfirmDialog {...dialog} empty={empty} onClose={() => setOpen(false)} />}
         </>
     );
 }
 
 type DialogProps = Omit<Props, 'label' | 'primary'> & { onClose: () => void };
 
-function ConfirmDialog({ action, errorKey, title, confirm, disabled, children, onClose }: DialogProps) {
+function ConfirmDialog({ action, errorKey, title, confirm, disabled, empty, shown, children, onClose }: DialogProps) {
     const dialog = useRef<HTMLDialogElement>(null);
     const [failure, setFailure] = useState<string | null>(null);
+    const [seen, setSeen] = useState({ value: shown?.value, description: children });
+    const changed = shown?.value !== seen.value;
 
     useEffect(() => {
         if (!dialog.current?.open) dialog.current?.showModal();
@@ -67,17 +80,33 @@ function ConfirmDialog({ action, errorKey, title, confirm, disabled, children, o
                 onHttpException={() => fail('BurstHunter could not do that. Its log has the details.')}
                 className="flex flex-col gap-4"
             >
-                {({ errors, processing }) => {
-                    const problem: string | null = failure ?? errors[errorKey] ?? null;
+                {({ errors, processing, clearErrors }) => {
+                    // While the request is out, new props are its own answer.
+                    const outdated = changed && !processing;
+                    const problem: string | null = failure ?? errors[errorKey] ?? (outdated ? OUTDATED : null);
 
                     return (
                         <>
                             <h2 className="text-lg font-semibold">{title}</h2>
-                            <div className="flex flex-col gap-3 text-sm">{children}</div>
+                            <div className="flex flex-col gap-3 text-sm">{changed ? seen.description : children}</div>
+                            {shown && <input type="hidden" name={shown.name} value={seen.value} />}
                             {problem && (
                                 <p role="alert" className={alert}>
                                     {problem}
                                 </p>
+                            )}
+                            {outdated && (
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setSeen({ value: shown?.value, description: children });
+                                        setFailure(null);
+                                        clearErrors();
+                                    }}
+                                    className={`${secondaryButton} self-start`}
+                                >
+                                    Show how it is now
+                                </button>
                             )}
                             <div className="flex flex-wrap justify-end gap-2">
                                 <button
@@ -88,7 +117,11 @@ function ConfirmDialog({ action, errorKey, title, confirm, disabled, children, o
                                 >
                                     Cancel
                                 </button>
-                                <button type="submit" disabled={processing || disabled} className={primaryButton}>
+                                <button
+                                    type="submit"
+                                    disabled={processing || disabled || empty || outdated}
+                                    className={primaryButton}
+                                >
                                     {processing ? 'Starting…' : confirm}
                                 </button>
                             </div>

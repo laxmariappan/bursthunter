@@ -11,25 +11,23 @@ const dates = new Intl.DateTimeFormat('en-US', { dateStyle: 'medium', timeStyle:
 interface Props {
     library: Library;
     progress: LibraryProgress;
-    /** Decisions are still on their way, so the counts may be behind. */
-    saving?: boolean;
+    /** Decisions are on their way or unconfirmed, so what the page shows may be behind. */
+    behind?: boolean;
 }
 
 /** Apply (PRD F9, P5) and Undo (F10, P6). Renders buttons, for a row of them. */
-export default function BatchActions({ library, progress, saving = false }: Props) {
+export default function BatchActions({ library, progress, behind = false }: Props) {
     const busy = isBusy(progress.status);
 
     return (
         <>
-            {library.stats.rejects_pending > 0 && (
-                <ApplyButton library={library} disabled={saving || progress.status !== 'ready'} />
-            )}
+            <ApplyButton library={library} disabled={behind || progress.status !== 'ready'} />
             {/* Lost work can be taken over by an undo, but not by a new apply. */}
             {library.undo_batch && (
                 <UndoButton
                     batch={library.undo_batch}
                     library={library}
-                    disabled={saving || (busy && !progress.stalled)}
+                    disabled={behind || (busy && !progress.stalled)}
                 />
             )}
         </>
@@ -53,6 +51,9 @@ function ApplyButton({ library, disabled }: { library: Library; disabled: boolea
             confirm={folder ? 'Move to review folder' : 'Add to album'}
             disabled={disabled}
             primary
+            // Not unmounted: an open dialog has to say why there is nothing left to confirm.
+            empty={stats.rejects_pending === 0}
+            shown={{ name: 'rejects_fingerprint', value: stats.rejects_fingerprint }}
         >
             {folder ? (
                 <>

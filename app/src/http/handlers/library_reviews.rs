@@ -36,6 +36,8 @@ pub struct ReviewPhoto {
 }
 
 pub async fn show(library: Library) -> laravel::Result<Page> {
+    // Before the groups: a decision saved in between then makes apply refuse, never take what is not shown.
+    let summary = LibrarySummary::of(library.clone()).await?;
     let groups = library
         .groups()
         .filter(Group::reviewable())
@@ -52,9 +54,8 @@ pub async fn show(library: Library) -> laravel::Result<Page> {
         // Relative links, whatever loopback name the browser used.
         .with_path(format!("/libraries/{}/review", library.id))
         .map(ReviewGroup::of);
-    let library = LibrarySummary::of(library).await?;
 
-    Ok(inertia::render("Review", props! { library, groups }))
+    Ok(inertia::render("Review", props! { library => summary, groups }))
 }
 
 impl ReviewGroup {

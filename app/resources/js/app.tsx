@@ -1,5 +1,8 @@
 import '../css/app.css';
 import { createInertiaApp, router } from '@inertiajs/react';
+import { keepPropsFresh } from '@/lib/freshness';
+
+if (typeof window !== 'undefined') keepPropsFresh();
 
 void createInertiaApp({
     serverHead: true,

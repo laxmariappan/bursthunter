@@ -5,6 +5,7 @@ use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
+use app::actions::batches::PendingRejects;
 use app::actions::scanning::{self, LibraryLock, start_regroup, start_scan};
 use app::jobs::{ApplyBatch, ScanLibrary, UndoBatch};
 use app::models::{
@@ -23,6 +24,8 @@ use serde_json::Value;
 use tempfile::TempDir;
 
 const BUSY: &str = "This library is being worked on. Try again when it has finished.";
+const CHANGED: &str = "Your rejects have changed since this page showed them, so nothing was done. Check them, \
+                       then confirm again.";
 const NOT_LOST: &str = "This batch cannot be forgotten, because BurstHunter cannot tell that there is nothing left to \
                         undo. If the library is on an external drive, connect it. Then try Undo.";
 
@@ -189,6 +192,153 @@ async fn only_one_apply_runs_and_the_library_is_closed_until_it_has(app: Applica
     app.job(UndoBatch { batch: batch.clone() }).await.assert_succeeded();
     app.job(UndoBatch { batch }).await.assert_succeeded();
     assert!(moved(&library).await?.is_empty());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_tab_that_is_behind_cannot_apply_what_it_does_not_show(app: Application) -> laravel::Result<()> {
+    let (_tmp, library, expected) = scanned().await?;
+    let root = PathBuf::from(&library.path);
+    let before = contents(&root)?;
+    let groups: Vec<i64> = library.groups().order_by(Group::id).pluck(Group::id).await?;
+    for group in &groups[1..] {
+        decide_group(&app, *group, "keep_all").await;
+    }
+    // Tab A shows the rejects of one group. Tab B then rejects in every other one.
+    let (few, stale) = shown(&app, "/", "libraries.0").await;
+    for group in &groups[1..] {
+        decide_group(&app, *group, "reject_others").await;
+    }
+
+    refused(confirm(&app, &library, &stale).await, "apply", CHANGED);
+
+    assert!(contents(&root)? == before, "a refused apply moved something");
+    assert_eq!(Batch::query().count().await?, 0);
+    assert_eq!(Library::find_or_fail(library.id).await?.status, LibraryStatus::Ready);
+    let (all, fresh) = shown(&app, &review(&library), "library").await;
+    assert_eq!(all, expected_rejects(&expected).len() as u64);
+    assert!(few < all);
+    assert_ne!(fresh, stale);
+
+    confirm(&app, &library, &fresh)
+        .await
+        .assert_redirect_back_without_errors();
+    assert_eq!(moved(&library).await?, expected_rejects(&expected));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn swapped_decisions_are_noticed_though_the_count_is_the_same(app: Application) -> laravel::Result<()> {
+    let (_tmp, library, expected) = scanned().await?;
+    let root = PathBuf::from(&library.path);
+    let before = contents(&root)?;
+    let group = &expected.groups[0];
+    let other = group.members.iter().find(|path| **path != group.best).unwrap();
+    let (count, stale) = shown(&app, &review(&library), "library").await;
+
+    for (path, decision) in [(&group.best, "reject"), (other, "keep")] {
+        app.post(format!("/photos/{}/decision", photo(path).await?.id))
+            .json(json!({ "decision": decision }))
+            .from("/")
+            .await
+            .assert_redirect_back_without_errors();
+    }
+
+    let (now, fresh) = shown(&app, &review(&library), "library").await;
+    assert_eq!(now, count);
+    assert_ne!(fresh, stale);
+    refused(confirm(&app, &library, &stale).await, "apply", CHANGED);
+    assert!(contents(&root)? == before);
+    assert_eq!(Batch::query().count().await?, 0);
+
+    // A browser's form post comes back to the page it was on, with the message.
+    app.post(format!("/libraries/{}/apply", library.id))
+        .form([("rejects_fingerprint", stale.as_str())])
+        .from("/")
+        .follow_redirects()
+        .await
+        .assert_inertia()
+        .equals("errors.apply", CHANGED)
+        .equals("libraries.0.stats.rejects_fingerprint", fresh.as_str());
+
+    app.post(format!("/libraries/{}/apply", library.id))
+        .json(json!({}))
+        .await
+        .assert_unprocessable()
+        .assert_invalid(&["rejects_fingerprint"]);
+    assert_eq!(Batch::query().count().await?, 0);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_queued_apply_moves_nothing_if_the_rejects_are_no_longer_those_confirmed(
+    app: Application,
+) -> laravel::Result<()> {
+    let (_tmp, library, expected) = scanned().await?;
+    let root = PathBuf::from(&library.path);
+    let before = contents(&root)?;
+    let _queue = queue::fake();
+    post_apply(&app, &library).await.assert_redirect_back_without_errors();
+    let batch = only_batch(&library).await?;
+    // No request can do this while the apply waits. The job still looks for itself.
+    decide(&expected.groups[0].best, Decision::Reject).await?;
+
+    app.job(ApplyBatch { batch: batch.clone() }).await.assert_succeeded();
+
+    assert!(contents(&root)? == before);
+    assert!(moved(&library).await?.is_empty());
+    let batch = only_batch(&library).await?;
+    assert_eq!(
+        (batch.status, batch.error_kind),
+        (BatchStatus::Partial, Some(BatchError::Cancelled))
+    );
+    assert!(!batch.is_undoable());
+    assert_eq!(Library::find_or_fail(library.id).await?.status, LibraryStatus::Ready);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn forgetting_a_batch_does_not_bring_back_the_news_of_an_older_one(app: Application) -> laravel::Result<()> {
+    let (tmp, library, expected) = scanned().await?;
+    let group = &expected.groups[0];
+    let held: Vec<&String> = group.members.iter().filter(|path| **path != group.best).collect();
+    for path in &held {
+        decide(path, Decision::Keep).await?;
+    }
+    post_apply(&app, &library).await.assert_redirect_back_without_errors();
+    let first = only_batch(&library).await?;
+    post_undo(&app, &first).await.assert_redirect_back_without_errors();
+    post_apply(&app, &library).await.assert_redirect_back_without_errors();
+    for path in &held {
+        decide(path, Decision::Reject).await?;
+    }
+    post_apply(&app, &library).await.assert_redirect_back_without_errors();
+    let batches = Batch::query().order_by(Batch::id).get().await?;
+    assert_eq!(batches.len(), 3);
+    let manifest = PathBuf::from(batches[2].manifest_path.clone().unwrap());
+    fs::rename(manifest.parent().unwrap(), tmp.path().join("thrown-away"))?;
+
+    post_forget(&app, &batches[2])
+        .await
+        .assert_redirect_back_without_errors();
+
+    app.get("/")
+        .await
+        .assert_inertia()
+        .equals("libraries.0.last_batch", Value::Null)
+        .equals("libraries.0.undo_batch.id", batches[1].id);
+
+    // What happens to an older batch from now on is news again.
+    post_undo(&app, &batches[1]).await.assert_redirect_back_without_errors();
+    app.get("/")
+        .await
+        .assert_inertia()
+        .equals("libraries.0.last_batch.id", batches[1].id)
+        .equals("libraries.0.last_batch.status", "undone");
 
     Ok(())
 }
@@ -774,11 +924,43 @@ async fn apply_and_undo_check_who_asks_and_what_for(app: Application) -> laravel
     Ok(())
 }
 
+/// Confirms the rejects as they are now, as a page that is up to date does.
 async fn post_apply(app: &Application, library: &Library) -> TestResponse {
+    let pending = PendingRejects::of(library.id).await.unwrap();
+    confirm(app, library, &pending.fingerprint).await
+}
+
+/// Confirms the apply of a page that showed `fingerprint`.
+async fn confirm(app: &Application, library: &Library, fingerprint: &str) -> TestResponse {
     app.post(format!("/libraries/{}/apply", library.id))
-        .header("accept", "application/json")
+        .json(json!({ "rejects_fingerprint": fingerprint }))
         .from("/")
         .await
+}
+
+/// What a page shows of the pending rejects: how many, and what its apply is confirmed with.
+async fn shown(app: &Application, url: &str, library: &str) -> (u64, String) {
+    let (mut count, mut fingerprint) = (0, String::new());
+    app.get(url)
+        .await
+        .assert_inertia()
+        .satisfies(&format!("{library}.stats.rejects_pending"), |found: u64| {
+            count = found;
+            true
+        })
+        .satisfies(&format!("{library}.stats.rejects_fingerprint"), |found: String| {
+            fingerprint = found;
+            true
+        });
+    (count, fingerprint)
+}
+
+async fn decide_group(app: &Application, group: i64, action: &str) {
+    app.post(format!("/groups/{group}/decision"))
+        .json(json!({ "action": action }))
+        .from("/")
+        .await
+        .assert_redirect_back_without_errors();
 }
 
 async fn post_forget(app: &Application, batch: &Batch) -> TestResponse {

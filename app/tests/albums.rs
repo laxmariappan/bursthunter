@@ -6,6 +6,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use app::actions::batches::PendingRejects;
 use app::actions::scanning::start_scan;
 use app::config::photos::PhotosAutomationConfig;
 use app::jobs::ApplyBatch;
@@ -391,7 +392,11 @@ async fn an_album_is_on_record_before_anything_is_added_to_it(app: Application) 
 }
 
 async fn post_apply(app: &Application, library: &Library) -> TestResponse {
-    app.post(format!("/libraries/{}/apply", library.id)).from("/").await
+    let pending = PendingRejects::of(library.id).await.unwrap();
+    app.post(format!("/libraries/{}/apply", library.id))
+        .form([("rejects_fingerprint", pending.fingerprint.as_str())])
+        .from("/")
+        .await
 }
 
 async fn post_undo(app: &Application, batch: &Batch) -> TestResponse {

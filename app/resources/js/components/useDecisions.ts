@@ -12,7 +12,11 @@ interface Change {
     choices: ReadonlyMap<number, Choice>;
 }
 
-const NOT_SAVED = 'That change could not be saved, so it was undone. Check that BurstHunter is running.';
+const NOT_SAVED = 'A change could not be confirmed as saved.';
+const UNCHECKED =
+    'This page may not show what is saved: check that BurstHunter is running. Apply waits until it answers.';
+const CHECKED = 'The photos now show what is saved.';
+const RETRY_MS = 2000;
 
 function apply(groups: ReviewGroup[], changes: Change[]): ReviewGroup[] {
     if (changes.length === 0) return groups;
@@ -39,7 +43,8 @@ function only(group: ReviewGroup, keeper: number): Change {
 /**
  * Decisions show at once and are sent one at a time, in the order they were made: a second Inertia visit would
  * cancel the first. Until the server confirms them they are laid over the page props. If one fails, it and all
- * that were made after it are dropped.
+ * that were made after it are dropped. It may have been saved all the same, so the page counts as unconfirmed
+ * until the props have been loaded again.
  */
 export function useDecisions(groups: ReviewGroup[]) {
     const server = useRef(groups);
@@ -48,13 +53,37 @@ export function useDecisions(groups: ReviewGroup[]) {
     const visiting = useRef(false);
     const then = useRef<(() => void) | null>(null);
     const [pending, setPending] = useState<Change[]>([]);
-    const [error, setError] = useState<string | null>(null);
+    /** What went wrong with the last change that failed. Stays until dismissed. */
+    const [failure, setFailure] = useState<string | null>(null);
+    /** Advice about the last key, gone with the next one. */
+    const [hint, setHint] = useState<string | null>(null);
+    const [unconfirmed, setUnconfirmed] = useState(false);
 
     useLayoutEffect(() => {
         server.current = groups;
     }, [groups]);
 
     const shown = useMemo(() => apply(groups, pending), [groups, pending]);
+
+    function recheck() {
+        // A change or page on its way would cancel this, or be cancelled by it.
+        if (sending.current || visiting.current) return;
+
+        router.reload({
+            only: ['library', 'groups'],
+            onSuccess: () => setUnconfirmed(false),
+            onHttpException: () => false,
+            onNetworkError: () => false,
+        });
+    }
+
+    const retry = useEffectEvent(recheck);
+
+    useEffect(() => {
+        if (!unconfirmed) return;
+        const timer = window.setInterval(() => retry(), RETRY_MS);
+        return () => window.clearInterval(timer);
+    }, [unconfirmed]);
 
     function send() {
         if (sending.current || visiting.current) return;
@@ -77,6 +106,7 @@ export function useDecisions(groups: ReviewGroup[]) {
             showProgress: false,
             onSuccess: (page) => {
                 outcome = 'saved';
+                setUnconfirmed(false);
                 // Ahead of React, so that the next key press already sees what was saved.
                 const { groups: saved } = page.props as unknown as Partial<ReviewProps>;
                 if (saved) server.current = saved.data;
@@ -95,9 +125,9 @@ export function useDecisions(groups: ReviewGroup[]) {
                 if (outcome === 'failed') {
                     queue.current = [];
                     then.current = null;
-                    setError(problem);
-                    // If BurstHunter cannot be reached, the message already says so.
-                    router.reload({ only: ['library', 'groups'], onNetworkError: () => false });
+                    setFailure(`${problem} Any changes made after it were dropped.`);
+                    setUnconfirmed(true);
+                    recheck();
                 }
                 setPending(queue.current);
                 // A cancelled change is sent again: sending one twice does no harm.
@@ -127,7 +157,7 @@ export function useDecisions(groups: ReviewGroup[]) {
     }, []);
 
     function add(change: Change) {
-        setError(null);
+        setHint(null);
         queue.current = [...queue.current, change];
         setPending(queue.current);
         send();
@@ -141,8 +171,13 @@ export function useDecisions(groups: ReviewGroup[]) {
     return {
         groups: shown,
         saving: pending.length > 0,
-        error,
-        dismiss: () => setError(null),
+        /** A change failed, and the props have not been loaded since. */
+        unconfirmed,
+        error: failure === null ? hint : `${failure} ${unconfirmed ? UNCHECKED : CHECKED}`,
+        dismiss: () => {
+            setFailure(null);
+            setHint(null);
+        },
 
         toggle(groupId: number, photoId: number) {
             const photo = find(groupId)?.photos.find((candidate) => candidate.id === photoId);
@@ -175,7 +210,7 @@ export function useDecisions(groups: ReviewGroup[]) {
             const kept = group.photos.filter((photo) => photo.decision === 'keep');
             const keeper = kept.length === 1 ? kept[0] : group.photos.find((photo) => photo.is_best);
             if (keeper) add(only(group, keeper.id));
-            else setError('Choose the photo to keep with the keys 1 to 9.');
+            else setHint('Choose the photo to keep with the keys 1 to 9.');
         },
 
         /** Runs `next` when nothing is left to save; never, if saving fails. */

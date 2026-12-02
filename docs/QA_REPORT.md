@@ -266,3 +266,69 @@ public/build/assets/app-CUMK82ca.js          345.49 kB │ gzip: 108.10 kB
 
 verify OK
 ```
+
+## M5: UI (reviewed 2026-12-02, HEAD 1b4526e)
+
+Verdict: **FAIL**: one must-fix. The screen and the Apply confirmation can be out of date, and Apply then moves photos the user saw as kept. Undo restored them byte-identical; nothing was deleted.
+
+| ID | Result | Evidence |
+|---|---|---|
+| F1 | PASS | browser: relative path, missing path and a file each refused with their own message; added library listed on Home |
+| F2 (UI) | PASS | browser: add, scan, "Review 5 groups" appears without a manual reload; `the_status_endpoint_shows_progress_while_a_scan_runs`. The progress bar itself was not seen (fixtures scan too fast) |
+| F7 | PASS | browser: initial DOM marks equal the database for all 5 groups, one `keep` each |
+| F8 | **FAIL** (fix 1) | keys `← → 1 5 9 k x Enter`, click toggle, rapid bursts and 45 keys across 3 pages: DOM = database. Keys behind the confirm dialog and lightbox change nothing. But after browser Back, Review showed all 25 `keep` while the database had 15 `reject` |
+| F9 | PASS, confirmation **wrong when stale** (fix 1) | "Moved 11 photos (1.1 MB) to _bursthunter_review. Nothing was deleted."; "Up to 16 photos" plus skipped-group warning; manifest has from, to, size |
+| F10 | PASS | undo: 25 SHA-256 sums identical; a file in the way: nothing moved, listed, left intact |
+| P1 | PASS | "Apple Photos" form next to "Folder" (fake library only; the default path was never submitted) |
+| P3 (UI) | PASS | "1 photo not downloaded from iCloud, so not checked." |
+| P4 | PASS | add refused (folder, Photos) and scan refused (Photos): help screen with Retry; Retry succeeded after `chmod` back |
+| P5 | PASS on fakes | confirm copy names albums, Automation prompt and open library; automation off: "Nothing was added to an album", no row marked moved; `not_authorized` screen rendered from a row set in the temp database; fake library byte-identical afterwards |
+| P6 | PASS on fakes (copy) | "Remove albums" dialog and applied headline rendered from rows set in the temp database; behaviour: `tests/albums.rs`. Real Photos unverified |
+| S1 | PASS | `a_heic_photo_is_shown_as_its_jpeg_copy`; no UI browser check |
+| S2 | PASS | polling; apply and undo results appeared without reload |
+| S3 | PASS | browser: Regroup 0/0 gave 4 groups, 2/10 gave 5 |
+| S4 | PASS, stale after Back (fix 1) | Home shows photos, groups, rejects pending, reclaimable |
+| §4.1 | PASS | checksums above; `forget` left the file list unchanged; no new delete of user files in `app/src` (row deletes and the key temp file only) |
+| §4.2 | PASS | no browser request left `127.0.0.1:8137` (external DNS blocked and all requests recorded); built assets load nothing remote; only own listener `127.0.0.1:8137`; foreign `Host` 400 |
+| §4.3-§4.5 | PASS | no new dependency of that kind; scans, apply and undo stayed in queue jobs |
+| Traversal, `unwrap()` | PASS | `..%2f` and `../` probes 404; `tests/images.rs`, `tests/security.rs`; clippy deny, verify OK |
+| SQLite lock fix | PASS | all 10 transaction sites call `take_write_lock` first; `a_decision_waits_while_another_process_is_writing`; no "locked" in the live server log, `failed_jobs` empty |
+| Screenshots | PASS | 4 PNGs: generated fixtures, `/private/tmp/...` and `/Users/you/...` paths only, no text or EXIF chunks |
+
+### Fix list
+
+1. **Must. Stale pages drive Apply.** `ConfirmAction.tsx:60-66` posts nothing about what the dialog showed, and `library_batches.rs` applies whatever the database holds. Reproduced: (a) Home, Review, press `x` in every group, browser Back: dialog "2 photos (213 KB)", batch moved **15**; (b) two tabs: tab A shows 2 rejects, tab B rejects more, A confirms "2 photos": **15** moved; (c) Back twice: Review shows every photo kept, database has 15 rejects; (d) rarer, fault injected through the browser debugger: reply to a decision lost after commit and the reload also fails: page keeps showing `keep`, says "could not be saved, so it was undone", database has `reject`, Apply stays enabled. Suggested: send a fingerprint of the rejected photo ids shown (a count alone misses swaps) and refuse the apply if it differs; reload props on history restore and tab focus; after a failed save, block Apply until a reload succeeds and do not claim "undone".
+2. Nice. After "Forget this batch", Home says "Undone. Everything still in the review folder is back where it was." about an **older** batch, right after 11 photos were given up on (`handlers/libraries.rs`, `last_batch` by `updated_at`). Date the headline or hide it.
+3. Nice. The save-failure message is cleared by the next decision key (`useDecisions.ts:130`), so fast reviewers can miss that queued decisions were dropped.
+4. Nice. After "That was the last group" the footer keeps that text and hides "Saving…" until the user moves (`Review.tsx:231`).
+5. Nice (code reading). `Enter` on a focused `<summary>` is taken as "next group" (`Review.tsx:97`); Caps Lock `K`/`X` do nothing.
+
+### Limits
+
+- Headless Chrome on a debug build, temporary `BURSTHUNTER_DATA_DIR` and `DATABASE_URL`, automation off, generated fixtures. Repository database unchanged; the server on 8010 was left alone; own server, worker and browser stopped. Browser scripts were temporary and not committed.
+- No real Photos library or script. Pagination used extra groups inserted into the temporary database. No frontend component tests exist.
+
+### `scripts/verify.sh`, final 20 lines (exit 0; 303 passed, 2 ignored)
+
+```text
+
+== app: types
+
+== app: frontend build
+transforming...
+✓ 589 modules transformed.
+rendering chunks...
+computing gzip size...
+public/build/manifest.json                        1.52 kB │ gzip:   0.35 kB
+public/build/assets/app-DS2kFqq4.css             28.01 kB │ gzip:   5.95 kB
+public/build/assets/Error-BVjmtDmb.js             0.60 kB │ gzip:   0.34 kB
+public/build/assets/styles-DLDwv2Mj.js            1.78 kB │ gzip:   0.84 kB
+public/build/assets/Home-DDwoDVjC.js              9.88 kB │ gzip:   3.12 kB
+public/build/assets/Review-DYBaYc6A.js           15.85 kB │ gzip:   5.63 kB
+public/build/assets/usePendingPage-GZBrEO2p.js   17.94 kB │ gzip:   5.94 kB
+public/build/assets/app-Dpt6DmpR.js             345.49 kB │ gzip: 108.10 kB
+
+✓ built in 685ms
+
+verify OK
+```
