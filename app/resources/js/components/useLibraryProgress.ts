@@ -8,15 +8,20 @@ export function isBusy(status: LibraryStatus): boolean {
     return status === 'scanning' || status === 'grouping';
 }
 
-function reloadLibraries(): Promise<void> {
-    return new Promise((resolve) => router.reload({ only: ['libraries'], onFinish: () => resolve() }));
+const HOME_PROPS = ['libraries'];
+
+function reload(only: string[]): Promise<void> {
+    return new Promise((resolve) => router.reload({ only, onFinish: () => resolve() }));
 }
 
 /**
- * The library's progress, polled every second while it is busy. When the work ends, the page props are
- * reloaded, so that the new status and the new stats appear together.
+ * The library's progress, polled every second while it is busy. When the work ends, the page props named in
+ * `only` are reloaded, so that the new status and the new stats appear together. Pass a constant array.
  */
-export function useLibraryProgress(library: Library): { progress: LibraryProgress; offline: boolean } {
+export function useLibraryProgress(
+    library: Library,
+    only: string[] = HOME_PROPS,
+): { progress: LibraryProgress; offline: boolean } {
     const [polled, setPolled] = useState<{ library: Library; progress: LibraryProgress } | null>(null);
     const [offline, setOffline] = useState(false);
 
@@ -38,7 +43,7 @@ export function useLibraryProgress(library: Library): { progress: LibraryProgres
                 if (isBusy(progress.status)) {
                     setPolled({ library, progress });
                 } else {
-                    await reloadLibraries();
+                    await reload(only);
                 }
             } catch {
                 if (!abort.signal.aborted) setOffline(true);
@@ -55,7 +60,7 @@ export function useLibraryProgress(library: Library): { progress: LibraryProgres
             abort.abort();
             window.clearTimeout(timer);
         };
-    }, [library]);
+    }, [library, only]);
 
     return {
         // An earlier poll says nothing about newer props.

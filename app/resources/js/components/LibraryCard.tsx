@@ -1,4 +1,5 @@
 import { Form, Link } from '@inertiajs/react';
+import GroupingSettings from '@/components/GroupingSettings';
 import { alert, panel, primaryButton, secondaryButton } from '@/components/styles';
 import { isBusy, useLibraryProgress } from '@/components/useLibraryProgress';
 import { formatBytes, formatCount, plural } from '@/lib/format';
@@ -76,6 +77,8 @@ export default function LibraryCard({ library }: { library: Library }) {
                     <ScanButton id={library.id} progress={progress} />
                 </div>
             )}
+
+            {!busy && stats.photos > 0 && <GroupingSettings library={library} />}
         </article>
     );
 }

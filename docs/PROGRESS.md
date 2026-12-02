@@ -33,3 +33,4 @@ Append-only. Format: `YYYY-MM-DD HH:MM T#.# done|failed|blocked: one line`
 2026-12-02 18:18 T4.2 done: routes + controllers for home, add, scan, status, review, decisions, settings; 16 route tests
 2026-12-02 18:23 T4.3 done: safe image serving: O_NOFOLLOW open, traversal and symlink escapes 404
 2026-12-02 18:32 T5.1 done: Home page: add forms, library cards with stats, 1s polling progress; checked in headless Chrome
+2026-12-02 18:39 T5.2 done: Review page: F8 keyboard UX, lightbox, pagination, S3 settings; checked in headless Chrome
