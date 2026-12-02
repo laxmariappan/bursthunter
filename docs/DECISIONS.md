@@ -152,3 +152,15 @@ Set up in T0.4, following the bundled `database.md`:
 - Undo moves nothing if anything is in the way. Not conflicts: the original path already holds the photo (interrupted copy; the review copy stays), or the user deleted a reject from the review folder (reported as `missing`). Undo removes no folders or manifests.
 - Refused: libraries or paths inside a `*.photoslibrary` or review folder, hidden or non-photo names, a top-level `manifest.json` folder.
 - Checked on real exFAT images (also mounted inside a library, to cross devices): `cargo test --test apply -- --ignored`.
+
+## Scan benchmark (T1.8)
+`cargo run --release --manifest-path engine/Cargo.toml --example bench_scan -- [N]` (default 1000; images go to `.bursthunter-data/bench/` and are removed). Apple M5, 10 cores, 32 GB; 1000 synthetic 4032x3024 JPEGs, 2.8 MB each, warm file cache, 8 workers.
+
+| Run | Without thumbnails | With thumbnails (what the app does) |
+|---|---|---|
+| 1 | 109 images/s (9.2 s) | 83 images/s (12.0 s) |
+| 2 | 84 images/s (11.9 s) | 47 images/s (21.5 s) |
+
+- Scan 0.002 s and grouping under 1 ms: analysis is all the time. Peak resident memory about 560 MB (sampled with `ps`).
+- Both runs were on battery at a few percent charge, and the second was clearly slower: treat them as a lower bound and re-run on mains power.
+- The pictures repeat every 24 bursts, so the group count (106) says nothing about grouping.

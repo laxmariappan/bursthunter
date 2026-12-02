@@ -30,7 +30,7 @@ Repo layout target:
 - [x] **T1.5** `group` module: burst grouping + duplicate grouping + best pick, configurable thresholds. Owner: `engine`. Verify: integration test on fixtures matches `expected.json` exactly.
 - [x] **T1.6** `thumbs` module: 400px JPEG thumbnails in a cache dir keyed by content hash. Owner: `engine`. Verify: unit test.
 - [x] **T1.7** `apply` module (folder sources): move rejects to `_bursthunter_review/<batch>/`, preserve rel paths, write manifest; `undo(manifest)` restores; refuses on conflicts. Owner: `engine`. Verify: test round-trip with SHA-256 checksums identical.
-- [ ] **T1.8** Benchmark example: time a scan of N generated images; log images/sec in PROGRESS. Owner: `engine`. Verify: number recorded.
+- [x] **T1.8** Benchmark example: time a scan of N generated images; log images/sec in PROGRESS. Owner: `engine`. Verify: number recorded.
 
 ## M2: Apple Photos source (engine side)
 - [ ] **T2.1** Research step: read-only inspect the real schema ONLY if running on macOS and a library exists (copy the DB first, never open the original). Document tables/columns used in `DECISIONS.md`. If not on macOS, document the schema assumptions from public sources and mark "unverified". Owner: `photos`. Verify: DECISIONS has a "Photos schema" section.
