@@ -189,3 +189,80 @@ public/build/assets/app-BNOKSKfM.js               344.82 kB │ gzip: 107.84 kB
 
 verify OK
 ```
+
+## M3-M4: app data layer, jobs and HTTP (reviewed 2026-12-02, HEAD dc9ea6b)
+
+Verdict: **FAIL** (1 must-fix). No way was found to lose, overwrite or wrongly move a photo. All safety rules hold.
+
+| ID | Result | Evidence |
+|---|---|---|
+| F1 | PASS | `a_folder_is_added_under_its_canonical_path`, `paths_that_are_not_usable_folders_are_refused`; live: re-add, data dir and its parent added no row (gap: fix 2) |
+| F2 | PASS, edge in fix 1 | `scanning_a_folder_stores_its_photos_and_groups`, `scanning_again_changes_nothing_and_keeps_decisions`, `a_job_taken_up_after_a_crash_finishes_the_scan`; live 25 photos, 5 groups |
+| F3-F7 (through the app) | PASS | same scan test on fixtures; `a_group_that_loses_a_photo_is_picked_again_and_others_are_left` |
+| F8 (T5.2, glance) | PASS by reading, not browser-tested | `pages/Review.tsx:74-100` keys; `components/GroupCard.tsx:97,154-155` best ring, score, sharpness; no component tests |
+| F9 (backend) | PASS | `apply_moves_the_rejects_and_undo_restores_every_byte`; live 15 moved, manifest written. "X photos, Y MB" screen not due (T5.3) |
+| F10 | **FAIL** | restore and conflict refusal pass (`undo_refuses_when_something_is_in_the_way`; live byte-identical), but a removed batch folder blocks undo for good (fix 1) |
+| F11 | PASS | `a_missing_thumbnail_is_made_again_in_the_cache_only`; live thumb 200 `image/jpeg` |
+| F12 | PASS | `tests/images.rs` (tampered path, links, swapped root, encoded traversal); live: traversal URLs 404, symlink swapped over a photo 404 |
+| P1 | PASS | `home_starts_empty_and_suggests_the_photos_library`, `a_photos_library_is_added_without_touching_it` |
+| P2, P3, P7 (through the app) | PASS on fakes | `scanning_a_photos_library_only_reads_it`; real library unverified (BLOCKERS T2.1) |
+| P4 | PASS so far | `a_forbidden_path_is_told_apart`; Retry in `AddLibraryForm.tsx:56-65`, `LibraryCard.tsx:89`. Full help screens are T5.3 |
+| P5, P6 | PASS on fake runner | `tests/albums.rs`; `delete_album.applescript` deletes one album by id; limits in fixes 1 and 3 |
+| S1 | PASS | `a_heic_photo_is_shown_as_its_jpeg_copy` |
+| S2 | PASS | polling, recorded in DECISIONS "Progress transport"; `the_status_endpoint_shows_progress_while_a_scan_runs` |
+| S3, S4 | PASS | `regrouping_uses_the_new_settings_without_the_files`, `home_lists_libraries_with_their_stats` |
+| §6 routes and tables | PASS | `route:list` matches PRD plus `PATCH .../settings` and the framework's signed `/_workflow/resume` (unsigned: 403) |
+| §7 | PASS (smoke, release run, docs not due) | `scripts/verify.sh` exit 0, tail below |
+
+### Safety rules and attack results
+
+- No deletes: `app/src` deletes rows only; photo moves go through `engine/src/apply` (no-replace rename). Nothing writes into `.photoslibrary`; Photos apply creates albums only.
+- Loopback: live listener `127.0.0.1:8137` only. Foreign and missing `Host` got 400 on `/`, every state-changing route tried (add, apply, undo, settings, `_workflow/resume`) and both image routes.
+- CSRF: all 7 state-changing app routes returned 419 with `Sec-Fetch-Site` absent, `cross-site`, `same-site` or `none` and no token. No `access-control-allow-origin` on a preflight; pages send `x-frame-options: SAMEORIGIN`.
+- 8 parallel applies: one batch. 8 parallel undos: restored once, byte-identical. Apply raced with scan, settings and keep-all: one batch, undo byte-identical.
+- Re-scan after apply kept all 15 moved rows. Overlapping parent and child libraries with opposite choices: one frame stayed, child left its group alone, parent undo byte-identical.
+- Crash during apply, apply taken over, library unplugged: covered by `tests/batches.rs` only (no live kill).
+- `unwrap()`/`expect()`: test code only; denied in both `lib.rs`; clippy clean.
+- Photos: tests set `BURSTHUNTER_PHOTOS_AUTOMATION=false` (`testing.rs:28`, `tests_cannot_reach_the_real_photos_app`). The only real `osascript` run addresses no application (`runner.rs:171`).
+- UI: `app.html`, CSS and built assets load nothing remote (system fonts; the only `fetch` is `/libraries/{id}/status`).
+- Live checks used a temporary data dir and `DATABASE_URL`, automation off, generated fixtures. The repository database was not modified; the server on 8010 was left alone; own server and worker stopped.
+
+### Fix list
+
+1. **Must.** Remove or empty away the newest batch folder (how a user reclaims space) and its undo fails every time (`cannot use the manifest ... No such file`); every older batch is refused as "not the last", its rows stay marked moved, and a new file at a moved path is never analysed (live: row kept 68918 bytes, file had 177253). `actions/batches.rs:156-164`, `:697-724`. Needs an explicit "forget this batch" for a library that is reachable while the batch folder is gone (never automatic: the drive may be unplugged). The same way out is needed for a Photos batch whose album the user deleted (`:772-813`, DECISIONS limit; code reading). Probe `an_older_batch_can_be_undone_after_the_newest_review_folder_is_thrown_away`.
+2. Nice. A `_bursthunter_review/<batch>` folder is accepted as a library, scanned and offered for review; apply is only refused once queued (`actions/libraries.rs:85-96`). Refuse at add. Probe `a_review_folder_is_not_added_as_a_library`.
+3. Nice. Photos apply fills the review album before the keeper album and never checks that keepers still exist (`engine/src/photos_albums/mod.rs:276`): keepers deleted since the scan leave the rest of their group in the album to be deleted. (code reading)
+4. Nice. An apply queued behind another library's long scan shows as stalled after 10 minutes, and the offered scan cancels it (`actions/scanning.rs:49-51`). Safe, misleading. (code reading)
+5. Nice. The local, untracked `app/.env` sets `DATABASE_URL`, so `BURSTHUNTER_DATA_DIR` alone moves locks and thumbnails but not the database. Remove that line.
+
+Probes: `app/tests/qa_m4.rs` (`cargo test --test qa_m4 -- --ignored`; both fail today).
+
+### Limits
+
+- A live run of the release binary was **not done**: the command (`env -i ... SERVER_HOST=0.0.0.0 target/release/app`, temporary data dir) was denied by the permission classifier and not retried. `cargo build --release` succeeds; release data-dir behaviour rests on `tests/data_dir.rs` (a debug-built test with the release environment).
+- No real Photos library or script; no browser test of the UI.
+
+### `scripts/verify.sh`, final 20 lines (exit 0; 291 passed, 4 ignored, including the 2 new probes)
+
+```text
+
+== app: types
+
+== app: frontend build
+transforming...
+✓ 578 modules transformed.
+rendering chunks...
+computing gzip size...
+public/build/manifest.json                     1.48 kB │ gzip:   0.35 kB
+public/build/assets/app-CsN6LCh4.css          24.26 kB │ gzip:   5.28 kB
+public/build/assets/Error-DuK4xAOQ.js          0.56 kB │ gzip:   0.33 kB
+public/build/assets/jsx-runtime-C-p7Bv-V.js    1.11 kB │ gzip:   0.57 kB
+public/build/assets/format-C5HxU_dE.js         1.18 kB │ gzip:   0.71 kB
+public/build/assets/Home-DRb57B4R.js          10.35 kB │ gzip:   3.34 kB
+public/build/assets/Review-Dg7tzDRG.js        13.52 kB │ gzip:   4.92 kB
+public/build/assets/app-CUMK82ca.js          345.49 kB │ gzip: 108.10 kB
+
+✓ built in 1.02s
+
+verify OK
+```

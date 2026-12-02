@@ -4,6 +4,12 @@ Format per entry: task ID, what failed, exact error, what was tried, what Lax sh
 
 ## Open
 
+### M3-M4 QA: live release run with a host override denied (non-blocking)
+- Task: M3-M4 review (qa agent).
+- What failed: a live release-binary run with `SERVER_HOST=0.0.0.0` set, to show the override is ignored, was denied by the auto mode classifier ("Undermining Oversight"). Not retried or worked around.
+- Evidence we do have: tests in `app/tests/server.rs` and `app/tests/data_dir.rs` (debug build) pass; `cargo build --release` succeeds.
+- What Lax can do: run the release binary and check `lsof -nP -iTCP -sTCP:LISTEN` shows only 127.0.0.1.
+
 ### T2.1: real Photos schema not verified (non-blocking, needs Full Disk Access)
 - What failed: copying the Photos database from the real library.
 - Exact error: `cp: ~/Pictures/Photos Library.photoslibrary/database/Photos.sqlite: Operation not permitted`

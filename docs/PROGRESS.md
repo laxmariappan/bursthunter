@@ -36,3 +36,4 @@ Append-only. Format: `YYYY-MM-DD HH:MM T#.# done|failed|blocked: one line`
 2026-12-02 18:39 T5.2 done: Review page: F8 keyboard UX, lightbox, pagination, S3 settings; checked in headless Chrome
 2026-12-02 18:54 T4.4 done: apply/undo endpoints: queued jobs, manifest-first, byte round trip; Photos albums via fake runner
 2026-12-02 18:56 T4.5 done: progress by 1s polling (broadcasting needs a second server); mid-scan progress test
+2026-12-02 21:02 M3-M4 QA review: FAIL, 1 must-fix (undo stuck when batch folder is gone); fixing
