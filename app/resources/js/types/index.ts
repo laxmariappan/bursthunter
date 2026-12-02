@@ -10,7 +10,8 @@
 //   POST  /groups/{id}/decision       { action: 'keep_all' }
 //                                     { action: 'reject_others', keeper_id? }   keys 1-9 send keeper_id
 // Each POST and PATCH redirects back: pass `preserveScroll` on the review page.
-// Not there yet: apply, undo (T4.4); the thumb and full images (T4.3).
+//   GET   /photos/{id}/thumb, /full  images (`ReviewPhoto.thumb_url`, `full_url`); 404 if there is nothing to show
+// Not there yet: apply, undo (T4.4).
 
 export type LibraryKind = 'folder' | 'apple_photos';
 

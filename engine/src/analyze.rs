@@ -210,14 +210,27 @@ pub(crate) struct Photo {
 
 impl Photo {
     pub(crate) fn read(path: &Path, options: &Options) -> Result<Self, AnalyzeError> {
-        let (bytes, stamp, modified) = read_file(path, options.max_file_bytes)?;
+        Ok(Self::new(read_file(path, options.max_file_bytes)?))
+    }
+
+    /// Reads a file the caller has opened; `path` only names it in errors.
+    pub(crate) fn read_open(file: File, path: &Path, options: &Options) -> Result<Self, AnalyzeError> {
+        Ok(Self::new(read_opened(file, path, options.max_file_bytes)?))
+    }
+
+    fn new((bytes, stamp, modified): (Vec<u8>, FileStamp, SystemTime)) -> Self {
         let content_hash = ContentHash::of(&bytes);
-        Ok(Self {
+        Self {
             bytes,
             stamp,
             modified,
             content_hash,
-        })
+        }
+    }
+
+    /// The file's bytes if they are a HEIC photo.
+    pub(crate) fn heic(&self) -> Option<&[u8]> {
+        Some(self.bytes.as_slice()).filter(|bytes| convert::is_heif(bytes))
     }
 
     /// Decodes the pixels, going through a JPEG in `cache` for HEIC. Capture time is always the original's.
@@ -303,15 +316,22 @@ fn read_file(path: &Path, max_bytes: u64) -> Result<(Vec<u8>, FileStamp, SystemT
         path: path.to_path_buf(),
         source,
     };
-    let too_large = || AnalyzeError::TooLarge {
-        path: path.to_path_buf(),
-        reason: format!("the file exceeds {max_bytes} bytes"),
-    };
     // Checked before opening: opening a named pipe would block.
     if !fs::metadata(path).map_err(io_error)?.is_file() {
         return Err(AnalyzeError::NotAFile(path.to_path_buf()));
     }
-    let file = File::open(path).map_err(io_error)?;
+    read_opened(File::open(path).map_err(io_error)?, path, max_bytes)
+}
+
+fn read_opened(file: File, path: &Path, max_bytes: u64) -> Result<(Vec<u8>, FileStamp, SystemTime), AnalyzeError> {
+    let io_error = |source| AnalyzeError::Io {
+        path: path.to_path_buf(),
+        source,
+    };
+    let too_large = || AnalyzeError::TooLarge {
+        path: path.to_path_buf(),
+        reason: format!("the file exceeds {max_bytes} bytes"),
+    };
     let metadata = file.metadata().map_err(io_error)?;
     let modified = metadata.modified().map_err(io_error)?;
     let size = metadata.len();

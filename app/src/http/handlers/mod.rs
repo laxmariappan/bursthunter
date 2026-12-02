@@ -6,3 +6,5 @@ pub mod library_scans;
 pub mod library_settings;
 pub mod library_statuses;
 pub mod photo_decisions;
+pub mod photo_files;
+pub mod photo_thumbnails;

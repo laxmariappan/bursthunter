@@ -184,6 +184,15 @@ Handlers in `app/src/http/handlers/`, one module per resource; page props are ty
 - Smoke test, POST/PATCH: send `Sec-Fetch-Site: same-origin` (or the `XSRF-TOKEN` cookie back as `X-XSRF-TOKEN`), else `419`. `Accept: application/json` turns validation failures into `422`; success is `302`.
 - A `DATABASE_URL` in a local `app/.env` wins over `BURSTHUNTER_DATA_DIR` for the database: scripts that need their own data must set both.
 
+## Image serving (T4.3)
+`GET /photos/{photo}/thumb` and `/full` (`app/src/routes/images.rs`) are outside the `web` group: no session per image; the loopback Host check still applies.
+
+- `engine/src/serve.rs` opens files: canonical root, then one name at a time with `O_NOFOLLOW` (so links inside the library are refused too), and only regular files. Folder libraries: nothing hidden, in a review folder or in a `*.photoslibrary`. Photos libraries: only `originals/` and `resources/derivatives/`. Name and content must both be a photo's; the content sets the type. The open file is what is streamed.
+- Cached JPEGs are opened the same way below the data directory; the file name comes from the parsed content hash.
+- Missing thumbnails and HEIC copies are made in the request (two at a time) by `ThumbCache::restore`, from the opened bytes and only if they still match the hash; HEIC goes to `sips` as a private copy in the cache.
+- A photo moved out of a folder library: `/full` is 404, `/thumb` is served while cached. Anything unavailable or refused is 404.
+- Headers: `Cache-Control: private, no-cache` with an `ETag` (304), `nosniff`, `Cross-Origin-Resource-Policy: same-origin`. No range requests.
+
 ## Progress transport
 (filled by T4.5: broadcasting or polling, and why)
 

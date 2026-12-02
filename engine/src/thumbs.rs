@@ -115,6 +115,57 @@ impl ThumbCache {
         })
     }
 
+    /// Makes whatever is missing of the thumbnail and, for a HEIC photo, of its JPEG copy, reading nothing but
+    /// `source`: a file the caller has opened and checked (see [`crate::serve`]). `name` is used in errors and
+    /// is not opened. Fails if `source` does not hold the content `hash` stands for.
+    pub fn restore(&self, source: File, name: &Path, hash: ContentHash, options: &Options) -> Result<(), ThumbError> {
+        analyze::contain_panic(name, || {
+            let read = Photo::read_open(source, name, options)?;
+            if read.content_hash != hash {
+                return Err(ThumbError::Changed(name.to_path_buf()));
+            }
+            if let Some(bytes) = read.heic()
+                && self.converted(hash).is_none()
+            {
+                self.convert_copy(bytes, name, hash)?;
+            }
+            if self.get(hash).is_none() {
+                let decoded = read.decode(name, options, Some(self))?;
+                self.store(hash, &decoded)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Converts a private copy of `bytes`: a converter takes a path, and the original's may lead elsewhere by
+    /// the time it is opened.
+    fn convert_copy(&self, bytes: &[u8], name: &Path, hash: ContentHash) -> Result<(), ThumbError> {
+        let copy = self.temporary("heic");
+        let write_failed = |source| ThumbError::Write {
+            path: copy.clone(),
+            source,
+        };
+        let written = File::options()
+            .write(true)
+            .create_new(true)
+            .open(&copy)
+            .and_then(|mut file| file.write_all(bytes));
+        let outcome = written.map_err(write_failed).and_then(|()| {
+            let converted = self
+                .convert(&copy, hash)
+                .ok_or_else(|| AnalyzeError::Unsupported(name.to_path_buf()))?;
+            converted.map(drop).map_err(|source| {
+                ThumbError::Photo(AnalyzeError::Convert {
+                    path: name.to_path_buf(),
+                    source,
+                })
+            })
+        });
+        // Only ever our own copy; there may be none.
+        let _ = fs::remove_file(&copy);
+        outcome
+    }
+
     /// Makes and stores the thumbnail of an already decoded photo.
     pub(crate) fn store(&self, hash: ContentHash, decoded: &Decoded) -> Result<(), ThumbError> {
         let target = self.path(hash);
@@ -157,13 +208,7 @@ impl ThumbCache {
     /// Lets `fill` create a temporary file, then renames it to `target`, so that `target` is never seen half
     /// written. Not synced to disk: a copy cut short by a crash fails [`is_complete_jpeg`] and is made again.
     fn publish(&self, target: &Path, fill: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<()> {
-        static COUNTER: AtomicU64 = AtomicU64::new(0);
-        let temp = self.dir.join(format!(
-            ".tmp-{}-{}-{}.jpg",
-            std::process::id(),
-            unix_nanos(std::time::SystemTime::now()),
-            COUNTER.fetch_add(1, Ordering::Relaxed),
-        ));
+        let temp = self.temporary("jpg");
         let outcome = fill(&temp).and_then(|()| fs::rename(&temp, target));
         if outcome.is_err() {
             // Only ever our own temporary file; there may be none.
@@ -173,21 +218,43 @@ impl ThumbCache {
     }
 }
 
+impl ThumbCache {
+    /// A name in the cache that nothing else uses.
+    fn temporary(&self, extension: &str) -> PathBuf {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        self.dir.join(format!(
+            ".tmp-{}-{}-{}.{extension}",
+            std::process::id(),
+            unix_nanos(std::time::SystemTime::now()),
+            COUNTER.fetch_add(1, Ordering::Relaxed),
+        ))
+    }
+}
+
 /// A regular file (not a link to one) that starts and ends like a JPEG.
 fn is_complete_jpeg(path: &Path) -> bool {
     let ends = || -> io::Result<bool> {
         let metadata = fs::symlink_metadata(path)?;
-        if !metadata.is_file() || metadata.len() < 4 {
+        if !metadata.is_file() {
             return Ok(false);
         }
-        let mut file = File::open(path)?;
-        let (mut start, mut end) = ([0; 2], [0; 2]);
-        file.read_exact(&mut start)?;
-        file.seek(SeekFrom::End(-2))?;
-        file.read_exact(&mut end)?;
-        Ok(start == [0xFF, 0xD8] && end == [0xFF, 0xD9])
+        has_jpeg_ends(&mut File::open(path)?)
     };
     ends().unwrap_or(false)
+}
+
+/// Whether the file starts and ends like a JPEG. Leaves it rewound.
+pub(crate) fn has_jpeg_ends(file: &mut File) -> io::Result<bool> {
+    if file.metadata()?.len() < 4 {
+        return Ok(false);
+    }
+    let (mut start, mut end) = ([0; 2], [0; 2]);
+    file.rewind()?;
+    file.read_exact(&mut start)?;
+    file.seek(SeekFrom::End(-2))?;
+    file.read_exact(&mut end)?;
+    file.rewind()?;
+    Ok(start == [0xFF, 0xD8] && end == [0xFF, 0xD9])
 }
 
 fn render(decoded: &Decoded) -> Result<Vec<u8>, ImageError> {

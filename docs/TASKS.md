@@ -46,7 +46,7 @@ Repo layout target:
 ## M4: Jobs and HTTP
 - [x] **T4.1** `ScanLibrary` queue job: calls engine, upserts photos, updates progress every N files, then groups, sets status `ready`. Idempotent re-scan. Owner: `backend`. Verify: feature test on fixtures.
 - [x] **T4.2** Routes + controllers from PRD §6 with validation. Owner: `backend`. Verify: feature tests per route.
-- [ ] **T4.3** Safe image serving: canonicalize, ensure inside registered library (or Photos originals/derivatives dir, or thumb cache), stream with correct content-type. Owner: `backend`. Verify: tests incl. `../` traversal and symlink escape return 404.
+- [x] **T4.3** Safe image serving: canonicalize, ensure inside registered library (or Photos originals/derivatives dir, or thumb cache), stream with correct content-type. Owner: `backend`. Verify: tests incl. `../` traversal and symlink escape return 404.
 - [ ] **T4.4** Apply + undo endpoints using engine `apply` (folder) or `photos_albums` (Photos). Owner: `backend`. Verify: feature tests.
 - [ ] **T4.5** Live progress: try broadcasting; else polling endpoint. Record decision. Owner: `backend`. Verify: progress visible in test.
 

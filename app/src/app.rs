@@ -14,7 +14,8 @@ pub fn configure() -> ApplicationBuilder {
         .with_schema(laravel::db::schema!("database/schema"))
         .with_routing(|routing, _| {
             // No health check: the framework answers it before any middleware, the host check included.
-            routing.web(routes::web::routes);
+            // Images are outside the `web` group: no session is read or written for each of them.
+            routing.web(routes::web::routes).routes(routes::images::routes);
         })
         .with_middleware(|middleware, _| {
             // `ensure_loopback_host` is stricter than `TrustHosts`, which would also reject `localhost`
