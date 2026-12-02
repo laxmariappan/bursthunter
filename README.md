@@ -1,31 +1,133 @@
 # BurstHunter
 
-**Hunts down your bursts. Keeps the best shot.**
+**Keep the best shot of every burst.**
 
-BurstHunter is a local, private photo culling app. Point it at a folder or your Apple Photos
-library. It finds bursts and duplicates, scores every shot for sharpness and exposure,
-and picks the best one in each group. You review with the keyboard, press Apply, and
-reclaim gigabytes.
+BurstHunter is a free photo culling app that runs on your own computer. Point it at a folder of photos. It
+groups bursts and duplicates, suggests the sharpest, best-exposed shot of each group, and lets you review with
+the keyboard. Then it moves the rest aside. Nothing is deleted.
 
-- 🔒 **100% local.** Runs on `127.0.0.1`. Your photos never leave your machine.
-- 🗑️ **Never deletes.** Folder mode moves rejects to `_bursthunter_review/`. Apple Photos mode
-  only creates albums; you delete inside Photos yourself. Every batch is undoable.
-- ⚡ **Fast.** Built in Rust with [Laravel Rust](https://laravel.com) (beta).
-- 🧠 **No AI required.** Perceptual hashing + Laplacian sharpness. No API keys, no cost.
+There is no AI and no account. It compares pictures with classic image processing, so it can pick wrong (it
+does not look at faces or closed eyes): review before you apply.
 
-> Status: being built by an agent harness. See `docs/PRD.md` and `docs/TASKS.md`.
+![Review: a burst of five, with the best shot outlined](docs/screenshots/review-light.png)
 
-## Quick start (after the build)
-```bash
-laravel migrate
-laravel dev          # open http://127.0.0.1:8000
+![Home after applying: 15 photos moved, with an Undo button](docs/screenshots/home-applied.png)
+
+The screenshots show generated test pictures. Also: [dark mode](docs/screenshots/review-dark.png),
+[narrow window](docs/screenshots/review-mobile.png).
+
+## Quick start
+
+You need:
+
+- macOS (the primary platform; developed on Apple silicon). Linux is intended to work but has not been tested.
+- [Rust](https://rustup.rs) 1.99 or newer
+- [Node.js](https://nodejs.org) `^22.18.0`, `^24.11.0` or `>=26.0.0`
+- Git, and a C compiler (on macOS: `xcode-select --install`)
+
+Clone this repository, then from its folder:
+
+```sh
+cd app
+npm ci && npm run build
+cargo run --release
 ```
-Release binary: build the frontend, then `cargo run --release`.
 
-## How it was built
-This repo includes the full agent harness used to build it with Claude Code:
-`CLAUDE.md` (orchestrator), `.claude/agents/` (6 specialist agents), `.claude/commands/`
-(`/build`, `/status`, `/resume`), `docs/PRD.md`, and `scripts/` for preflight/verify/smoke.
+Open <http://127.0.0.1:8000>. The first build downloads dependencies and takes a few minutes. There is nothing
+to configure: the database and the application key are created on first start. Stop it with Ctrl+C.
+
+For another port: `cargo run --release -- --port 9000`.
+
+**About the "one binary":** the build produces one executable, `app/target/release/app`, but it still reads
+`app/public/` and `app/resources/views/` while it runs. Start it from `app/`, or copy the executable and those
+two folders (keeping their paths) into one place and start it there. `APP_BASE_PATH` can point to that place.
+
+## Using it
+
+1. Add a folder by typing its full path. Subfolders are included.
+2. Press **Scan**. Scanning only reads your photos.
+3. Press **Review**. In each group: `←` `→` move between groups, `1`-`9` pick the keeper, `k` keeps all,
+   `x` rejects all but the keeper, `Enter` goes to the next group. Clicking a photo toggles it.
+4. Press **Apply**. The rejects move to `_bursthunter_review/<date-time>/` inside that folder.
+
+JPEG, PNG and WebP are read, and HEIC on macOS. RAW files and videos are not supported. Shots taken within
+2 seconds that look alike form a burst, and near-identical copies are grouped wherever they are. Both
+thresholds can be changed per library.
+
+## Undo
+
+Press **Undo last apply** to move the photos of the latest apply back where they were. Once it is undone, the
+one before it can be undone. If another file now sits where a photo used to be, nothing moves and you get the
+list.
+
+Moving photos aside frees no disk space. To free it, delete what is in `_bursthunter_review` yourself, once you
+are sure: what you delete there cannot be brought back by BurstHunter. If you remove a whole batch folder, use
+**Forget this batch**.
+
+Each batch folder has a `manifest.json` listing where every file came from, so you can also move them back by
+hand.
+
+## Safety
+
+- **BurstHunter does not delete your photos or change their contents.** Apply moves them, and never replaces an
+  existing file. A photo that changed since the scan stays where it is, and so does a group with every photo
+  rejected.
+- **A move is normally a rename.** If the review folder is on another volume (a drive mounted inside your
+  library), the photo is copied, the copy is verified, and only then is the original removed. Such a copy keeps
+  the contents, permissions and modification date (on macOS also the creation date, where the file system
+  allows), but **loses extended attributes such as Finder tags**.
+- **Drives without hard links or safe renames (such as exFAT)** are supported with one narrow gap: another
+  program writing to the same destination name at the very instant of a move is not protected against.
+- **Local only.** The server listens on `127.0.0.1` and refuses other addresses and host names. The app sends
+  no telemetry and calls no outside service.
+- **No password.** Anyone or anything on this computer that can reach `127.0.0.1` can use the app while it runs.
+
+Keep a backup of photos you care about. This is young software built on a beta framework.
+
+## Apple Photos
+
+**Not yet tested on a real Photos library.** It has only run against generated imitations of one, and its album
+scripts have never been run against Photos. Before trusting it, work through
+[docs/MANUAL_TESTS.md](docs/MANUAL_TESTS.md) with a small test library, and have a backup.
+
+How it is meant to work:
+
+- BurstHunter never writes inside a `.photoslibrary`. It reads a temporary copy of the library's database.
+- Apply moves nothing. It asks Photos to put the rejects in a `BurstHunter – Review <date>` album and the keepers
+  in a `BurstHunter – Best <date>` album. You delete inside Photos yourself, if you want to.
+- Undo removes the albums BurstHunter made, never photos.
+- macOS asks for Full Disk Access (to read the library) and Automation permission (to make albums), for the
+  terminal or app that runs BurstHunter. Have the same library open in Photos when you apply or undo.
+- Videos and hidden photos are left alone. Photos kept only in iCloud, with no local copy, are not checked.
+
+## Where your data lives
+
+| What | Where |
+|---|---|
+| Database, thumbnails, application key | macOS: `~/Library/Application Support/BurstHunter` |
+| | Linux: `$XDG_DATA_HOME/bursthunter`, or `~/.local/share/bursthunter` |
+| Moved photos and their manifests | `_bursthunter_review/` inside each library folder |
+
+Thumbnails (and JPEG copies of HEIC photos) are copies of your pictures. While a Photos library is being read,
+a temporary copy of its database is kept there too. To keep the data elsewhere, set `BURSTHUNTER_DATA_DIR` to a
+new or empty folder. Deleting the data folder makes BurstHunter forget your libraries and decisions, including
+what it can undo; moved photos and manifests stay in your folders.
+
+The release build reads no `.env` file, but it does read your shell's environment, so unset any `DATABASE_URL`,
+`DB_CONNECTION`, `APP_ENV` or `APP_DEBUG` meant for other projects. Development builds (`cargo run` without
+`--release`) use `.bursthunter-data/` in the repository instead.
+
+## More
+
+- [docs/DEMO.md](docs/DEMO.md): a 60-second demo on generated pictures
+- [docs/PRD.md](docs/PRD.md): what it is meant to do; [docs/DECISIONS.md](docs/DECISIONS.md): choices made
+- [docs/QA_REPORT.md](docs/QA_REPORT.md): what was reviewed, and its limits
+- [app/README.md](app/README.md): development setup. Checks: `bash scripts/verify.sh`, `bash scripts/smoke.sh`
+
+Built with [Laravel Rust](https://laravel.com) (beta), Inertia and React, with the image work in a separate Rust
+crate (`engine/`). The repository includes the agent harness that built it with Claude Code: `CLAUDE.md`,
+`.claude/`, [START_HERE.md](START_HERE.md) and `scripts/`.
 
 ## License
-MIT
+
+[MIT](LICENSE)

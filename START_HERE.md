@@ -1,5 +1,8 @@
 # Start here (Lax)
 
+> The app is now built: to run it, see [README.md](README.md). Below is how the harness was first started. In
+> this repository, skip steps 1 to 3.
+
 You don't write code. The agents do. You do 4 things.
 
 ## 1. Put this folder where you want the repo
