@@ -18,3 +18,5 @@ Append-only. Format: `YYYY-MM-DD HH:MM T#.# done|failed|blocked: one line`
 2026-12-02 16:01 T1.7 done: apply/undo: journaled manifest, no-clobber moves, SHA-256 round trip identical
 2026-12-02 16:03 T1.8 done: bench: 1000x12MP, 47-83 img/s with thumbnails, 84-109 without, ~560MB peak (M5, low battery, lower bound)
 2026-12-02 16:17 M1 done: QA must-fix (interrupted undo) and 4 findings fixed; engine 142 tests pass
+2026-12-02 16:25 T2.1 done: Photos schema section in DECISIONS (unverified: no Full Disk Access)
+2026-12-02 16:25 T2.2 done: photos_source: read-only DB copy, both schemas, original/derivative resolution; fake-library tests

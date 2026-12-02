@@ -3,6 +3,7 @@
 //! Needs the `fixtures` feature. See [`generate`].
 
 mod destination;
+mod photos;
 mod render;
 
 use std::io::Cursor;
@@ -16,6 +17,8 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use destination::{Destination, io};
+
+pub use photos::{FAKE_LIBRARY, FakeAsset, FakeLibrary};
 
 /// `Exif` fixtures carry `DateTimeOriginal` with `SubSecTimeOriginal` and offset `+00:00`, and a deliberately
 /// wrong mtime. `Mtime` fixtures have no EXIF; their mtime is the capture time.
@@ -45,6 +48,8 @@ pub enum FixtureError {
     WouldOverwrite(PathBuf),
     #[error("{path}: {source}")]
     Io { path: PathBuf, source: std::io::Error },
+    #[error("writing the fake Photos database: {0}")]
+    Database(#[from] rusqlite::Error),
     #[error("encoding an image: {0}")]
     Image(#[from] image::ImageError),
     #[error("writing EXIF: {0}")]

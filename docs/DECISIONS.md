@@ -180,3 +180,42 @@ Set up in T0.4, following the bundled `database.md`:
 - Open one `ThumbCache` per library; `open` refuses a data dir inside the library or any `*.photoslibrary`. Pass `ScanReport::heic` paths to analysis too.
 - On re-scan, do not prune rows under a `ScanReport::problems` path (empty path means the whole library).
 - `analyze_batch` blocks: run it off the async executor. Set the engine's `opt-level` in `app/Cargo.toml` dev profile, or dev scans are slow.
+
+## Photos schema
+**Unverified: no real library has been read.** This Mac (macOS 26.6.2) has one at the default path, but on 2026-12-02 copying its database was denied by macOS (no Full Disk Access):
+`cp: ~/Pictures/Photos Library.photoslibrary/database/Photos.sqlite: Operation not permitted` (same for `-wal` and `-shm`; the three files could be seen, not read). Nothing was worked around; the empty probe folder was removed. Everything below is from the public [osxphotos](https://github.com/RhetTbull/osxphotos) source (`_constants.py`, `photosdb/photosdb.py`, `photoinfo.py`, `main`), except where marked as an assumption. Check it with "Photos schema" in `docs/MANUAL_TESTS.md`.
+
+| Photos | macOS | Asset table |
+|---|---|---|
+| 5 | 10.15 | `ZGENERICASSET` |
+| 6 and later (osxphotos lists up to 12.3, model version 270xxxxxx) | 11 and later | `ZASSET` |
+| 4 and earlier | up to 10.14 | another database layout: not supported |
+
+Columns read from that table (all required):
+
+| Column | Meaning |
+|---|---|
+| `ZUUID` | asset id, 8-4-4-4-12 hex |
+| `ZDIRECTORY`, `ZFILENAME` | original at `originals/<ZDIRECTORY>/<ZFILENAME>`; a `ZDIRECTORY` starting with `/` is a referenced file outside the library |
+| `ZDATECREATED`, `ZMODIFICATIONDATE` | seconds since 2001-01-01 UTC (assumption: Core Data's usual reference date) |
+| `ZWIDTH`, `ZHEIGHT` | pixels |
+| `ZTRASHEDSTATE` | 1 = in the trash (any non-zero value is treated so) |
+| `ZHIDDEN` | non-zero = hidden |
+| `ZKIND` | 0 = photo, 1 = video |
+
+- Renditions: `resources/derivatives/<first character of UUID>/<UUID><suffix>` (for example `_1_105_c.jpeg`) and `resources/derivatives/masters/<c>/<UUID>_4_5005_c.jpeg`. `.THM` and video files sit there too.
+- Assumptions: SQLite column types (the fake library's), and that Photos uses WAL mode.
+- Elsewhere in the library and **not** looked at: shared albums (`resources/cloudsharing/`, `scopes/cloudsharing/`), shared moments (`scopes/momentshared/`), Shared with You (`scopes/syndication/`), edited versions (`resources/renders/`). Such assets may be listed and counted as not downloaded.
+- Not filtered: burst frames that Photos itself hides in a stack (`ZVISIBILITYSTATE`).
+
+## Photos source (T2.2)
+`photos_source::read(library, cache_dir)` returns a `Listing`: assets not in the trash, each with its file or `None`, and `Counts`. Only tested against fake libraries (`fixtures::FakeLibrary`).
+- SQLite: `rusqlite` 0.43 with `bundled`; its `libsqlite3-sys` 0.40.0 is the version the app's `sqlx` already locks (only one may be linked).
+- The library is only read. The database, `-wal` and `-shm` are copied into a new 0700 folder under `cache_dir` (refused inside any `*.photoslibrary`), the copy is opened read-only, and the folder is removed before returning. A killed process can leave a `photos-db-*` folder behind; it holds personal data.
+- Live WAL: no lock is taken (that would write into the library). Size and mtime of the database and `-wal` must be the same before and after copying all three, else it is retried (5 attempts, then `PhotosError::Busy`).
+- Errors are typed: `PermissionDenied` (PRD P4; macOS's "Operation not permitted" maps to it), `NoAssetTable`, `MissingColumns`, `NoDatabase`, `OutsideLibrary`, `Busy` and others.
+- Videos and any `ZKIND` but 0 are skipped and counted; rows without a well-formed UUID too. Hidden photos are listed and flagged: showing them is the caller's decision.
+- Files: the original if it is a format the engine reads, else (missing, empty, RAW, refused) the derivative with the most bytes among jpg, png, webp and heic, else not downloaded.
+- `ZDIRECTORY`/`ZFILENAME` are untrusted: no absolute paths or `..`, and the canonical file must be inside `originals/` (or `resources/derivatives/`). Referenced files are therefore not opened; they count in `refused_paths`.
+- For T2.4 and the app: take capture time from the asset, not the file (renditions may carry no EXIF). Re-scan on UUID + `modified_at_ms` (PRD P7), and also on the file's path, size and mtime, since a download may not change the date.
+- `FakeLibrary` creates only a new `Fake.photoslibrary`, in the temp directory or under `.bursthunter-data/fixtures/`.

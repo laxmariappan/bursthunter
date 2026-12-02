@@ -1,0 +1,33 @@
+# Manual tests on a real Mac
+
+For what automated tests cannot check. Run from the repository root. Output may be shared only as shown here: schema and counts, never names, dates or UUIDs.
+
+## Photos schema (T2.1, unverified)
+1. In System Settings → Privacy & Security → Full Disk Access, allow your terminal, then restart it.
+2. Copy the database (never open the original):
+   ```sh
+   mkdir -p .bursthunter-data && D=$(mktemp -d "$PWD/.bursthunter-data/schema-probe.XXXXXX")
+   cp "$HOME/Pictures/Photos Library.photoslibrary/database/Photos.sqlite"* "$D"/
+   ```
+3. `sqlite3 -readonly "$D/Photos.sqlite" '.schema ZASSET'`: the columns listed under "Photos schema" in `DECISIONS.md` exist.
+4. Counts only:
+   ```sh
+   sqlite3 -readonly "$D/Photos.sqlite" 'SELECT ZKIND, ZTRASHEDSTATE, ZHIDDEN, COUNT(*) FROM ZASSET GROUP BY 1,2,3;
+     SELECT COUNT(*) FROM ZASSET WHERE ZDIRECTORY LIKE "/%";
+     SELECT MIN(ZDATECREATED) > -1000000000, MAX(ZDATECREATED) < 1500000000 FROM ZASSET;'
+   ```
+   Kinds are 0 and 1, the flags 0 and 1, and the last line is `1|1`.
+5. Rendition suffixes (prints suffixes and how often, no names). Expect mostly `.jpeg` ones such as `_1_105_c.jpeg`:
+   ```sh
+   find "$HOME/Pictures/Photos Library.photoslibrary/resources/derivatives" -type f |
+     sed -E -n 's#.*/[0-9A-F-]{36}([_.][^/]*)$#\1#p' | sort | uniq -c
+   ```
+6. `rm -r "$D"`. Record the result and macOS version in `DECISIONS.md`.
+
+## Reading a Photos library (T2.2, unverified)
+1. `cargo run --manifest-path engine/Cargo.toml --example photos_counts -- "$HOME/Pictures/Photos Library.photoslibrary" .bursthunter-data/photos-cache`
+2. `total` is close to the number of photos Photos shows, plus hidden ones; `skipped_non_images` close to the number of videos. Note any gap (shared albums, burst stacks, Shared with You).
+3. With "Optimize Mac Storage" on, `derivatives` is above 0. A large `not_downloaded` or any `refused_paths` (unless you use referenced files) needs a look.
+4. Run it again while Photos is open and importing: it succeeds, or says the database kept changing.
+5. `ls .bursthunter-data/photos-cache` is empty, and Photos still opens the library normally.
+6. Remove Full Disk Access, restart the terminal, run step 1: it says it is not allowed to read the library.

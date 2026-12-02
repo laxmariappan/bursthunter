@@ -17,6 +17,11 @@ pub(super) struct Destination {
 }
 
 impl Destination {
+    /// For a folder the caller has just created.
+    pub(super) fn at(root: PathBuf) -> Self {
+        Self { root }
+    }
+
     pub(super) fn claim(out: &Path) -> Result<Self, FixtureError> {
         let home = std::env::var_os("HOME").map(PathBuf::from);
         let root = check(out, home.as_deref())?;
@@ -73,7 +78,7 @@ pub(super) fn io(path: &Path) -> impl FnOnce(std::io::Error) -> FixtureError {
 }
 
 /// The physical location of `out`, or an error if nothing may be written there.
-fn check(out: &Path, home: Option<&Path>) -> Result<PathBuf, FixtureError> {
+pub(super) fn check(out: &Path, home: Option<&Path>) -> Result<PathBuf, FixtureError> {
     let resolve = |path: &Path| paths::resolve(path).map_err(|(at, source)| io(&at)(source));
     let resolved = resolve(out)?;
     let forbidden = |reason| FixtureError::ForbiddenDestination {

@@ -10,6 +10,7 @@ pub mod group;
 pub mod hash;
 pub mod meta;
 mod paths;
+pub mod photos_source;
 pub mod scan;
 pub mod thumbs;
 mod time;
