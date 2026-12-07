@@ -9,26 +9,50 @@ the keyboard. Then it moves the rest aside. Nothing is deleted.
 There is no AI and no account. It compares pictures with classic image processing, so it can pick wrong (it
 does not look at faces or closed eyes): review before you apply.
 
+**[Demo](#demo)** · **[Quick start](#quick-start)** · **[How it picks](#how-it-picks)** ·
+**[Screenshots](#screenshots)** · **[Safety](#safety)**
+
+## Why you might like it
+
+- **Fast culling.** Bursts and duplicates are grouped, a keeper is preselected, and the keyboard does the rest.
+- **Private.** Everything runs on `127.0.0.1`. No upload, no account, no telemetry.
+- **Reversible.** Rejects are moved, never deleted, and Apply can be undone.
+- **A real Rust web app to read.** Laravel Rust (beta), Inertia and React, with a framework-free image engine.
+
+## Demo
 
 ▶️ **[Watch the video recording on QuickSnip](https://quicksnip.com/embed/azZOujG4Ig4lweZ)**
 
-
-
 https://github.com/user-attachments/assets/499082f1-b9bd-429e-8012-780a45f2cb19
-
-
-
 
 https://github.com/user-attachments/assets/2ffa98a9-3464-4403-8be8-ed13eeddbfd9
 
+## How it picks
 
+```text
+scan folder → group bursts and duplicates → score each shot → you review → apply → undo if needed
+```
+
+- **Grouping:** shots close in time with a similar perceptual hash; near-identical copies wherever they are.
+- **Score:** sharpness (variance of the Laplacian) less a penalty for clipped exposure, from 0 to 100 within
+  each group. The keeper scores 100.
+- **Engine:** the image work lives in [`engine/`](engine/), a Rust crate you can read without knowing the web app.
+
+## Screenshots
+
+These use generated test pictures.
+
+**Review:** the suggested keeper is outlined.
 
 ![Review: a burst of five, with the best shot outlined](docs/screenshots/review-light.png)
 
+**After Apply:** what moved, with Undo.
+
 ![Home after applying: 15 photos moved, with an Undo button](docs/screenshots/home-applied.png)
 
-The screenshots show generated test pictures. Also: [dark mode](docs/screenshots/review-dark.png),
-[narrow window](docs/screenshots/review-mobile.png).
+| Dark mode | Narrow window |
+|---|---|
+| ![Review in dark mode](docs/screenshots/review-dark.png) | ![Review in a narrow window](docs/screenshots/review-mobile.png) |
 
 ## Quick start
 
