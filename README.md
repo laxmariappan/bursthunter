@@ -13,6 +13,16 @@ does not look at faces or closed eyes): review before you apply.
 ▶️ **[Watch the video recording on QuickSnip](https://quicksnip.com/embed/azZOujG4Ig4lweZ)**
 
 
+
+https://github.com/user-attachments/assets/499082f1-b9bd-429e-8012-780a45f2cb19
+
+
+
+
+https://github.com/user-attachments/assets/2ffa98a9-3464-4403-8be8-ed13eeddbfd9
+
+
+
 ![Review: a burst of five, with the best shot outlined](docs/screenshots/review-light.png)
 
 ![Home after applying: 15 photos moved, with an Undo button](docs/screenshots/home-applied.png)
