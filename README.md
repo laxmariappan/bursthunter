@@ -9,6 +9,10 @@ the keyboard. Then it moves the rest aside. Nothing is deleted.
 There is no AI and no account. It compares pictures with classic image processing, so it can pick wrong (it
 does not look at faces or closed eyes): review before you apply.
 
+
+▶️ **[Watch the video recording on QuickSnip](https://quicksnip.com/embed/azZOujG4Ig4lweZ)**
+
+
 ![Review: a burst of five, with the best shot outlined](docs/screenshots/review-light.png)
 
 ![Home after applying: 15 photos moved, with an Undo button](docs/screenshots/home-applied.png)
