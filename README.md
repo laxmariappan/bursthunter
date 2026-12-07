@@ -2,6 +2,14 @@
 
 **Keep the best shot of every burst.**
 
+![Built with Laravel Rust](https://img.shields.io/badge/built%20with-Laravel%20Rust-FF2D20?logo=laravel&logoColor=white)
+![Rust](https://img.shields.io/badge/Rust-000000?logo=rust&logoColor=white)
+![React](https://img.shields.io/badge/React-20232A?logo=react)
+![License: MIT](https://img.shields.io/badge/license-MIT-blue)
+
+> **Built with Laravel Rust**, the official Rust take on Laravel (beta), plus Inertia, React and SQLite. A complete
+> working app to read if you want to see what Laravel Rust looks like beyond hello world.
+
 BurstHunter is a free photo culling app that runs on your own computer. Point it at a folder of photos. It
 groups bursts and duplicates, suggests the sharpest, best-exposed shot of each group, and lets you review with
 the keyboard. Then it moves the rest aside. Nothing is deleted.
